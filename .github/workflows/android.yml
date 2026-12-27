@@ -43,7 +43,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.EQ_CERT_SHA256 != ''
     needs: verify
     runs-on: ubuntu-latest
     concurrency:
