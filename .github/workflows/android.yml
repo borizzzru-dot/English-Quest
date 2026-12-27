@@ -1,0 +1,114 @@
+name: Android build and release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+      - name: Install Android SDK
+        run: sdkmanager 'platforms;android-37.1' 'build-tools;36.0.0'
+      - name: Verify offline assets
+        run: |
+          test -s app/src/main/assets/www/index.html
+          python3 tools/verify_voice_assets.py
+      - name: Unit tests, lint, debug APK and unsigned release candidate
+        run: bash gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: english-quest-kids-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: english-quest-kids-release-unsigned
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: verify
+    runs-on: ubuntu-latest
+    concurrency:
+      group: english-quest-kids-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify release is based on main
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git merge-base --is-ancestor HEAD origin/main
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+      - name: Install Android SDK
+        run: sdkmanager 'platforms;android-37.1' 'build-tools;36.0.0'
+      - name: Build and verify signed release APK
+        env:
+          EQ_KEYSTORE_BASE64: ${{ secrets.EQ_KEYSTORE_BASE64 }}
+          EQ_KEYSTORE_PASSWORD: ${{ secrets.EQ_KEYSTORE_PASSWORD }}
+          EQ_EXPECTED_CERT_SHA256: ${{ vars.EQ_CERT_SHA256 }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$EQ_KEYSTORE_BASE64" || -z "$EQ_KEYSTORE_PASSWORD" || ! "$EQ_EXPECTED_CERT_SHA256" =~ ^[a-fA-F0-9]{64}$ ]]; then
+            echo "Configure signing secrets and the public certificate fingerprint before creating a stable release." >&2
+            exit 1
+          fi
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$EQ_KEYSTORE_BASE64" | base64 --decode > "$key"
+          export EQ_KEYSTORE_FILE="$key"
+          unset EQ_KEYSTORE_BASE64
+          bash gradlew --no-daemon :app:assembleRelease
+          file=app/build/outputs/apk/release/app-release.apk
+          signature=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$file")
+          mapfile -t certs < <(printf '%s\n' "$signature" | sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: ([a-fA-F0-9]+).*$/\1/p')
+          [[ "${#certs[@]}" == 1 ]]
+          actual=${certs[0],,}
+          [[ "$actual" == "${EQ_EXPECTED_CERT_SHA256,,}" ]]
+          export EQ_VERIFIED_CERT_SHA256="$actual"
+          unset EQ_KEYSTORE_FILE EQ_KEYSTORE_PASSWORD
+          python3 tools/release_metadata.py "$RELEASE_TAG"
+      - name: Publish release (never overwrite existing release assets)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          web="release/English_Quest_Web_${RELEASE_TAG}.zip"
+          test -s "$web"
+          if gh release view "$RELEASE_TAG" --json tagName >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release/english-quest-kids.apk release/update.json "$web"
+          else
+            gh release create "$RELEASE_TAG" release/english-quest-kids.apk release/update.json "$web" \
+              --verify-tag --latest --title "Английский квест Kids $RELEASE_TAG" --generate-notes
+          fi
