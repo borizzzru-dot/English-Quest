@@ -527,3 +527,6 @@ body.nsc header.top{position:static;z-index:5}
 :root[data-accent="forest"][data-theme="dark"] .g3{background:#416653;color:#fffdf7;border-color:#587965}
 :root[data-accent="forest"][data-theme="dark"] .ghw{background:#765f38;color:#fffdf7;border-color:#91784c}
 :root[data-accent="forest"] .topic.mix{background:#ffd785;color:#173b32}
+
+#nativeDownloadProgress{display:block;width:100%;height:12px;margin:12px 0;accent-color:var(--blue)}
+#nativeDownloadProgress[hidden]{display:none}

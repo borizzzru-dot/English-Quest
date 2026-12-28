@@ -4,16 +4,21 @@ import android.content.Context
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.core.content.pm.PackageInfoCompat
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
 
-/** Checks release metadata only; downloading and installation are left to the browser and Android. */
+/** Verifies and downloads only a newer signed APK from the official GitHub release. */
 internal class UpdateManager(context: Context) {
     private val context = context.applicationContext
     private val prefs = this.context.getSharedPreferences("eq_updates", Context.MODE_PRIVATE)
@@ -28,6 +33,7 @@ internal class UpdateManager(context: Context) {
         }
 
         fun releaseUrl() = "$RELEASE_ROOT/tag/v$name"
+        fun apkUrl() = "$RELEASE_ROOT/download/v$name/$APK_ASSET"
     }
 
     data class CheckResult(val state: String, val message: String, val release: Release? = null)
@@ -69,6 +75,17 @@ internal class UpdateManager(context: Context) {
         if (release.code > BuildConfig.VERSION_CODE) CheckResult("available", "Доступно обновление ${release.name}.", release)
         else CheckResult("current", "Установлена актуальная версия.")
 
+    fun cachedAvailable(): Release? = cached().release
+
+    fun pruneOldPackages() {
+        val folder = File(context.filesDir, "updates")
+        folder.listFiles()?.forEach { file ->
+            val version = Regex("release-([0-9]+)\\.apk").matchEntire(file.name)?.groupValues?.get(1)?.toLongOrNull()
+            if (file.isFile && ((version != null && version <= BuildConfig.VERSION_CODE) ||
+                    file.name.startsWith("download-") && file.name.endsWith(".apk"))) file.delete()
+        }
+    }
+
     private fun cached(): CheckResult {
         val state = prefs.getString("state", "unavailable") ?: "unavailable"
         val message = prefs.getString("message", "Проверка ещё не выполнялась.") ?: "Проверка ещё не выполнялась."
@@ -95,6 +112,89 @@ internal class UpdateManager(context: Context) {
         }
         e.apply()
     }
+
+    private fun archivePath(release: Release): File =
+        File(File(context.filesDir, "updates"), "release-${release.code}.apk")
+
+    /** Returns a ready APK only after rechecking its bytes, package, version and signing certificate. */
+    fun readyFile(release: Release): File? {
+        val file = archivePath(release)
+        if (!file.isFile) return null
+        return try {
+            verifyArchive(file, release)
+            file
+        } catch (_: Exception) {
+            file.delete()
+            null
+        }
+    }
+
+    /** Explicit user-requested download. Partial files remain private and are always removed on failure. */
+    fun download(release: Release, progress: (Int) -> Unit): File {
+        require(!BuildConfig.DEBUG && context.packageName == EXPECTED_PACKAGE)
+        require(release.code > BuildConfig.VERSION_CODE) { "Версия не новее установленной." }
+        readyFile(release)?.let { progress(100); return it }
+        val target = archivePath(release)
+        val directory = requireNotNull(target.parentFile)
+        if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Cannot create update directory")
+        val partial = File.createTempFile("download-", ".apk", directory)
+        try {
+            val connection = connect(release.apkUrl())
+            try {
+                if (connection.responseCode != 200) throw IOException("APK unavailable")
+                val declared = connection.contentLengthLong
+                if (declared >= 0 && declared != release.bytes) throw IOException("APK size mismatch")
+                connection.inputStream.use { input ->
+                    FileOutputStream(partial).use { output ->
+                        val buffer = ByteArray(32 * 1024)
+                        var total = 0L
+                        var previous = -1
+                        while (true) {
+                            if (Thread.currentThread().isInterrupted) throw IOException("Cancelled")
+                            val n = input.read(buffer)
+                            if (n == -1) break
+                            total += n
+                            if (total > release.bytes) throw IOException("APK exceeds declared size")
+                            output.write(buffer, 0, n)
+                            val percent = (total * 100 / release.bytes).toInt().coerceAtMost(99)
+                            if (percent != previous) { progress(percent); previous = percent }
+                        }
+                        if (total != release.bytes) throw IOException("Incomplete APK")
+                        output.fd.sync()
+                    }
+                }
+            } finally { connection.disconnect() }
+            verifyArchive(partial, release)
+            Files.move(partial.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            // Remove other APKs from our own private update cache only.
+            directory.listFiles()?.filter { it != target && it.isFile && it.name.matches(Regex("release-[0-9]+\\.apk")) }
+                ?.forEach { it.delete() }
+            progress(100)
+            return target
+        } finally {
+            partial.delete()
+        }
+    }
+
+    private fun verifyArchive(file: File, release: Release) {
+        require(!BuildConfig.DEBUG && release.code > BuildConfig.VERSION_CODE && context.packageName == EXPECTED_PACKAGE)
+        verifyFileDigest(file, release)
+        val archive = archiveInfo(file) ?: throw IOException("Не удалось прочитать APK.")
+        require(archive.packageName == context.packageName &&
+            PackageInfoCompat.getLongVersionCode(archive) == release.code && archive.versionName == release.name) {
+            "Несовместимый пакет или версия."
+        }
+        val candidate = certificateFingerprints(archive)
+        val installed = certificateFingerprints(packageInfo(context.packageName))
+        require(candidate.size == 1 && candidate == installed && candidate[0] == release.certHash) {
+            "Сертификат APK не совпадает."
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun archiveInfo(file: File): PackageInfo? =
+        context.packageManager.getPackageArchiveInfo(file.absolutePath,
+            if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES)
 
     @Suppress("DEPRECATION")
     private fun packageInfo(name: String): PackageInfo =
@@ -217,6 +317,22 @@ internal class UpdateManager(context: Context) {
                 url = URL(url, location)
             }
             throw IOException("Too many redirects")
+        }
+
+        /** Tests can exercise the byte integrity check without Android's package manager. */
+        internal fun verifyFileDigest(file: File, release: Release) {
+            require(file.isFile && file.length() == release.bytes) { "Неверный размер APK." }
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buffer = ByteArray(32 * 1024)
+                while (true) {
+                    if (Thread.currentThread().isInterrupted) throw IOException("Cancelled")
+                    val n = input.read(buffer)
+                    if (n == -1) break
+                    digest.update(buffer, 0, n)
+                }
+            }
+            require(hex(digest.digest()) == release.hash) { "Контрольная сумма APK не совпадает." }
         }
 
         private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 255) }

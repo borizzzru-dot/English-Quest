@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.view.ViewGroup
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -15,6 +16,7 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -26,6 +28,7 @@ import androidx.webkit.WebViewFeature
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.util.concurrent.Executors
 
 /** Native Kotlin host for the bundled, offline course. Only the update manager accesses the network. */
@@ -43,6 +46,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         updater = UpdateManager(this)
+        network.execute { updater.pruneOldPackages() }
         val frame = FrameLayout(this).apply { setBackgroundColor(Color.rgb(250, 247, 234)) }
         val page = WebView(this)
         webView = page
@@ -141,8 +145,24 @@ class MainActivity : ComponentActivity() {
                     safePut("updateSupported", bridgeAvailable && !BuildConfig.DEBUG)
                 }
                 send(reply, info)
+                if (!BuildConfig.DEBUG && !updateBusy) {
+                    network.execute {
+                        val cached = updater.cachedAvailable()
+                        val ready = cached?.let { updater.readyFile(it) }
+                        runOnUiThread {
+                            if (!disposed && !updateBusy && selectedRelease == null && cached != null) {
+                                selectedRelease = cached
+                                send(reply, if (ready != null)
+                                    response(id, "restoreUpdate", "ready", "Обновление ${cached.name} скачано и проверено. Нажмите «Установить».")
+                                else response(id, "restoreUpdate", "available", "Доступно обновление ${cached.name}."))
+                            }
+                        }
+                    }
+                }
             }
             "checkUpdates" -> checkUpdates(id, reply, request.opt("force") is Boolean && request.optBoolean("force"))
+            "downloadUpdate" -> downloadUpdate(id, reply)
+            "installUpdate" -> installUpdate(id, reply)
             "openRelease" -> openRelease(id, reply)
             else -> send(reply, response(id, action, "error", "Неизвестная команда."))
         }
@@ -163,11 +183,13 @@ class MainActivity : ComponentActivity() {
         send(reply, response(id, action, "checking", "Проверяем обновления…"))
         network.execute {
             val result = updater.check(force)
+            val ready = result.release?.let { updater.readyFile(it) }
             runOnUiThread {
                 updateBusy = false
                 if (!disposed) {
                     selectedRelease = result.release
-                    val out = response(id, action, result.state, result.message)
+                    val out = if (ready != null) response(id, action, "ready", "Обновление ${result.release?.name} скачано и проверено. Нажмите «Установить».")
+                        else response(id, action, result.state, result.message)
                     result.release?.let { release ->
                         out.safePut("versionName", release.name)
                         out.safePut("versionCode", release.code)
@@ -179,7 +201,102 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Opens a verified release page only; the app never downloads or installs an APK. */
+    /** Downloads only the selected official release following an explicit button press. */
+    private fun downloadUpdate(id: String, reply: JavaScriptReplyProxy) {
+        val action = "downloadUpdate"
+        val chosen = selectedRelease
+        if (BuildConfig.DEBUG || updateBusy || chosen == null || chosen.code <= BuildConfig.VERSION_CODE) {
+            send(reply, response(id, action, "error", "Сначала проверьте наличие новой версии."))
+            return
+        }
+        updateBusy = true
+        send(reply, response(id, action, "downloading", "Загрузка обновления…").apply { safePut("percent", 0) })
+        network.execute {
+            try {
+                val latest = updater.check(true)
+                if (latest.state != "available" || latest.release != chosen) {
+                    runOnUiThread {
+                        updateBusy = false
+                        if (!disposed) {
+                            selectedRelease = latest.release
+                            send(reply, response(id, action, latest.state,
+                                "Выпуск изменился или недоступен. " + latest.message))
+                        }
+                    }
+                    return@execute
+                }
+                updater.download(chosen) { percent ->
+                    send(reply, response(id, action, "downloading", "Загрузка и проверка…").apply { safePut("percent", percent) })
+                }
+                runOnUiThread {
+                    updateBusy = false
+                    if (!disposed) send(reply, response(id, action, "ready",
+                        "Обновление ${chosen.name} скачано и проверено. Нажмите «Установить»."))
+                }
+            } catch (_: Exception) {
+                runOnUiThread {
+                    updateBusy = false
+                    if (!disposed) send(reply, response(id, action, "available",
+                        "Не удалось безопасно скачать обновление. Проверьте интернет и повторите попытку."))
+                }
+            }
+        }
+    }
+
+    /** A separate tap starts Android's regular installer; the OS and user control installation. */
+    private fun installUpdate(id: String, reply: JavaScriptReplyProxy) {
+        val action = "installUpdate"
+        val chosen = selectedRelease
+        if (BuildConfig.DEBUG || updateBusy || chosen == null || chosen.code <= BuildConfig.VERSION_CODE) {
+            send(reply, response(id, action, "error", "Сначала скачайте обновление."))
+            return
+        }
+        updateBusy = true
+        send(reply, response(id, action, "verifying", "Повторно проверяем APK перед установкой…"))
+        network.execute {
+            val file = updater.readyFile(chosen)
+            runOnUiThread {
+                updateBusy = false
+                if (disposed) return@runOnUiThread
+                if (file == null) {
+                    send(reply, response(id, action, "available", "Файл отсутствует или не прошёл проверку. Скачайте обновление заново."))
+                    return@runOnUiThread
+                }
+                if (!packageManager.canRequestPackageInstalls()) {
+                    val ready = "Обновление проверено. Для установки Android требуется разрешение этого источника."
+                    send(reply, response(id, action, "ready", ready))
+                    AlertDialog.Builder(this)
+                        .setTitle("Разрешение Android")
+                        .setMessage("Android требует разрешить Английскому квесту открыть системный установщик. Защиту Play Protect не нужно отключать. Если защита блокирует обновление, отмените установку. После возврата нажмите «Установить» ещё раз.")
+                        .setNegativeButton("Отмена", null)
+                        .setPositiveButton("Настройки Android") { _, _ ->
+                            try {
+                                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                            } catch (_: ActivityNotFoundException) {
+                                send(reply, response(id, action, "ready", "Настройки недоступны. Установка не запущена."))
+                            }
+                        }.show()
+                    return@runOnUiThread
+                }
+                launchSystemInstaller(file, id, reply)
+            }
+        }
+    }
+
+    private fun launchSystemInstaller(file: File, id: String, reply: JavaScriptReplyProxy) {
+        val action = "installUpdate"
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.updates", file)
+            val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(intent)
+            send(reply, response(id, action, "ready", "Открыт установщик Android. Подтвердите или отмените установку."))
+        } catch (_: Exception) {
+            send(reply, response(id, action, "ready", "Не удалось открыть установщик Android. Установка не запущена."))
+        }
+    }
+
+    /** Official GitHub release remains an optional fallback. */
     private fun openRelease(id: String, reply: JavaScriptReplyProxy) {
         val action = "openRelease"
         val chosen = selectedRelease
