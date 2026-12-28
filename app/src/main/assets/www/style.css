@@ -597,3 +597,26 @@ body.nsc header.top{position:static;z-index:5}
   .writingZoom .btn{font-size:11px;padding:3px 4px}
   .writingZoom label{font-size:9px}
 }
+
+/* Spotlight: a module menu followed by smaller topical sets; no tiny 20-column grids. */
+.spotIntro{margin:8px 4px 12px;color:var(--ink);opacity:.8;font-size:14px}
+.spotgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(142px,1fr));gap:10px;align-items:stretch;margin:0 0 14px}
+.spotgrid .topic{padding:12px 8px;min-height:122px}
+.spotgrid .topic small{display:block;margin-top:4px;font-size:12px;opacity:.8}
+.spotgrid .topic .e{font-size:32px}
+.spotgrid .topic b{font-size:15px;overflow-wrap:anywhere}
+.spotgrid .topic.mix{grid-column:1/-1}
+.spotFilter{display:flex;gap:8px;align-items:center;margin:8px 0;font-size:14px}
+.spotFilter select{max-width:100%;flex:1;min-width:0;font:inherit;padding:8px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink)}
+.slotSep{display:inline-block;min-width:6px;align-self:center;color:var(--ink);font-weight:800}
+.raceLabel{display:block;font-size:12px;line-height:1.15;margin-top:4px;text-wrap:balance}
+@media (orientation:landscape) and (max-height:600px){
+ .spotIntro{margin:3px 4px 6px;font-size:12px}
+ .spotgrid{grid-template-columns:repeat(auto-fill,minmax(135px,1fr));gap:8px;margin-bottom:10px;padding:3px 0}
+ .spotgrid .topic{padding:7px 4px;min-height:96px}
+ .spotgrid .topic .e{font-size:25px}
+ .spotgrid .topic b{font-size:12px}
+ .spotgrid .topic small,.spotgrid .topic .st{font-size:11px}
+ .spotgrid .topic.mix{grid-column:auto}
+ .raceLabel{font-size:11px}
+}

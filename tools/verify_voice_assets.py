@@ -24,11 +24,36 @@ def validate(root: Path):
     maps = re.findall(r"const NEURAL_(EN|RU)\s*=\s*(\{.*?\});", voices, re.S)
     if sorted(x[0] for x in maps) != ["EN", "RU"]:
         raise ValueError("Invalid embedded voice manifests")
-    expected_entries = {p for _, m in maps for p in json.loads(m).values()}
+    voice_maps = {language: json.loads(raw) for language, raw in maps}
+    expected_entries = {p for m in voice_maps.values() for p in m.values()}
+    spotlight = (www / "spotlight.js").read_text(encoding="utf-8")
+    groups = json.loads(re.search(r"const SPOTLIGHT_RAW=(.*?);\s*$", spotlight, re.S).group(1))
+    keys = set()
+    def speech_key(text):
+        return re.sub(r"[^\w']+", " ", text.lower().replace("’", "'").replace("ё", "е").replace("_", " ")).strip()
+    if {g[0] for g in groups} != {"Starter", "1", "2", "3", "4", "5"}:
+        raise ValueError("Incomplete Spotlight module coverage")
+    for module, title, emoji, lines in groups:
+        for line in lines.splitlines():
+            fields = line.split("|")
+            if len(fields) != 7 or any(not f.strip() for f in fields):
+                raise ValueError("Malformed Spotlight card")
+            _, word, syllables, ipa, ru, example, example_ru = fields
+            if word.lower() in keys or not re.fullmatch(r"[A-Za-z]+(?:[ '-][A-Za-z]+)*", word):
+                raise ValueError(f"Duplicate or invalid Spotlight word: {word}")
+            keys.add(word.lower())
+            for lang, texts in (("EN", [word, example, *syllables.split("·"), *example.split()]),
+                                ("RU", [ru, example_ru])):
+                for text in texts:
+                    k = speech_key(text)
+                    if k and k not in voice_maps[lang]:
+                        raise ValueError(f"Missing {lang} recording for Spotlight card: {text}")
+    if len(keys) != 330:
+        raise ValueError(f"Wrong Spotlight word count: {len(keys)}")
     with zipfile.ZipFile(io.BytesIO(pack)) as z:
         entries = z.infolist()
         names = {i.filename for i in entries}
-        if len(entries) != 992 or names != expected_entries or len(names) != len(entries):
+        if len(entries) != 2293 or names != expected_entries or len(names) != len(entries):
             raise ValueError(f"Wrong voice entry count or mapping coverage: {len(entries)}, {len(expected_entries)}")
         if any(i.is_dir() or not re.fullmatch(r"audio/(en|ru)/[0-9]{4}\.mp3", i.filename)
                or not 0 < i.file_size <= 2 * 1024 * 1024 for i in entries):
@@ -40,4 +65,4 @@ def validate(root: Path):
 if __name__ == "__main__":
     root = Path(__file__).resolve().parents[1]
     p = validate(root)
-    print(f"Verified 992 unique audio files and complete web voice mapping: {len(p)} bytes")
+    print(f"Verified 2293 unique audio files and complete web voice mapping: {len(p)} bytes")

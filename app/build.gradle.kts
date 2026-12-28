@@ -17,8 +17,8 @@ android {
         applicationId = "ru.borizzzru.englishquestkids"
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
-        versionName = "1.2.3"
+        versionCode = 9
+        versionName = "1.3.0"
     }
     buildFeatures { buildConfig = true }
 
@@ -53,7 +53,7 @@ dependencies {
     testImplementation("org.json:json:20240303")
 }
 
-// Keep 992 offline audio files in one versioned pack for efficient repository uploads.
+// Keep 2293 offline audio files in one versioned pack for efficient repository uploads.
 // The variant API wires the verified generated assets directory into the APK merge task.
 abstract class UnpackVoiceAssets : org.gradle.api.DefaultTask() {
     @get:org.gradle.api.tasks.InputFiles
@@ -95,7 +95,7 @@ abstract class UnpackVoiceAssets : org.gradle.api.DefaultTask() {
         val dest = outputDirectory.get().asFile
         ZipFile(pack).use { zip ->
             val entries = zip.entries().asSequence().toList()
-            require(entries.size == 992 && entries.map { it.name }.toSet().size == 992) {
+            require(entries.size == 2293 && entries.map { it.name }.toSet().size == 2293) {
                 "Unexpected number of audio files"
             }
             require(entries.all {
