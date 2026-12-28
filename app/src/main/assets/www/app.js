@@ -182,7 +182,7 @@ const ALPHABET=[["A","apple","🍎"],["B","banana","🍌"],["C","cat","🐱"],["
 const DIGITS=[["0","zero","0️⃣","ноль"],["1","one","1️⃣","один"],["2","two","2️⃣","два"],["3","three","3️⃣","три"],["4","four","4️⃣","четыре"],["5","five","5️⃣","пять"],["6","six","6️⃣","шесть"],["7","seven","7️⃣","семь"],["8","eight","8️⃣","восемь"],["9","nine","9️⃣","девять"],["10","ten","🔟","десять"]];
 
 /* ============ СОХРАНЕНИЕ ============ */
-const APP_VERSION="1.2.1", REPO="borizzzru-dot/English-Quest";
+const APP_VERSION="1.2.2", REPO="borizzzru-dot/English-Quest";
 let APP=false; // true, когда открыто из Windows-программы (EXE) — есть локальный сервер
 let store={stars:{},hw:{},rate:0.88,ruOn:true,sfx:true,noAnim:false,days:{},stk:[],srs:{},lessons:0,theme:"light",accent:"forest",autoUpdates:false,lastUpdateAttempt:0};
 try{ const s=localStorage.getItem("english_quest_v2_prototype"); if(s) Object.assign(store,JSON.parse(s)); }catch(e){}
@@ -444,7 +444,7 @@ function home(){
     <button class="grade gread" id="rd"><span class="n">📖</span><span class="t">Чтение<small>короткие рассказы: нажимай на слова</small></span></button>
     <button class="grade ghw" id="hw"><span class="n">✍️</span><span class="t">Прописи<small>буквы, цифры и слова: пиши пальцем или мышкой</small></span></button>
   </div></div>
-  <div id="prototypeNote">Английский квест • 1.2.1 · обучение офлайн</div>
+  <div id="prototypeNote">Английский квест • 1.2.2 · обучение офлайн</div>
   <div class="bottomspace"></div>
   <div class="bottombar"><button class="btn" id="prg">🏅 Успехи${dueWords().length?` <span class="dueb">${dueWords().length}</span>`:""}</button></div></div>`;
   document.getElementById("lesson").onclick=startLesson;
@@ -867,13 +867,13 @@ const resample=(pts,step)=>{ if(pts.length<2) return pts.map(p=>({x:p[0],y:p[1]}
     while(t<=d){ out.push({x:x0+(x1-x0)*t/d,y:y0+(y1-y0)*t/d}); t+=step; } carry=d-(t-step); }
   const l=pts[pts.length-1]; out.push({x:l[0],y:l[1]}); return out; };
 
-function writeScreen(it,list,idx){
+function writeScreen(it,list,idx,large=false,inkState=null){
   curScreen="write";
   document.body.classList.add("nsc"); onLeave(()=>document.body.classList.remove("nsc"));
   $app.innerHTML=`${header("Пиши красиво")}
   <div class="wscr" id="wscr">
     <div class="hwhead"><span class="e">${it.e||""}</span><b>${it.label}</b><span class="sub" id="turn">${it.sub||""}</span></div>
-    <div class="writingLegend"><b>● Начало</b><span>1, 2, 3 — порядок штрихов</span><span>➜ направление</span></div><div class="canvwrap" id="cw"><canvas id="cg"></canvas><canvas id="cd"></canvas><canvas id="ci"></canvas><div id="hmsg" class="note"></div></div>
+    <div class="writingLegend"><b>● Начало</b><span>1, 2, 3 — порядок штрихов</span><span>➜ направление</span><div class="writingZoom" id="writingZoom" hidden><button class="btn" id="hwzoom" type="button">Крупнее</button><label id="hwpanwrap" hidden><span>Сдвиг слова</span><input type="range" id="hwpan" min="0" max="100" value="0" aria-label="Сдвиг длинного слова"></label></div></div><div class="canvwrap" id="cw"><canvas id="cg"></canvas><canvas id="cd"></canvas><canvas id="ci"></canvas><div id="hmsg" class="note"></div></div>
     <div class="wbtns">
       <button class="btn orange" id="demo"><i>▶</i><span>Покажи</span></button>
       <button class="btn" id="clr"><i>🧽</i><span>Стереть</span></button>
@@ -886,12 +886,26 @@ function writeScreen(it,list,idx){
   const ws=document.getElementById("wscr"), cw=document.getElementById("cw"), cg=document.getElementById("cg"), cd=document.getElementById("cd"), ci=document.getElementById("ci");
   // всё помещается в экран
   ws.style.height=Math.max(150,innerHeight-ws.getBoundingClientRect().top-8)+"px";
-  const W=Math.max(260,Math.round(cw.clientWidth)||320), H=Math.max(140,Math.round(cw.clientHeight)), dpr=Math.min(2,window.devicePixelRatio||1);
+  const landscape=window.matchMedia("(orientation: landscape)").matches;
+  // Keep the canvas bitmap and touch coordinates aligned with the actual grid cell.
+  const viewW=Math.max(1,Math.round(cw.clientWidth)||320), H=Math.max(1,Math.round(cw.clientHeight)||140), dpr=Math.min(2,window.devicePixelRatio||1);
   const lay=hwLayout(it.text);
-  const u=Math.min(H*.27,W*.88/lay.width), h=u, fs=u/.48, base=Math.round((H-3*u)/2+2*u), left=(W-lay.width*u)/2;
+  // Fit the full word by default. On landscape, an optional wider scrollable sheet
+  // lets long words use the letter height of short words without chopping the word.
+  const idealW=Math.ceil(lay.width*H*.30/.93);
+  const zoomPossible=landscape&&idealW>viewW+24;
+  large=!!(large&&zoomPossible);
+  const W=large?Math.max(viewW,Math.min(1800,idealW)):viewW;
+  const u=Math.min(H*(landscape ? .30 : .27),W*(landscape ? .93 : .88)/lay.width), h=u, fs=u/.48, base=Math.round((H-3*u)/2+2*u), left=(W-lay.width*u)/2;
+  const zoomBox=document.getElementById("writingZoom"),zoomBtn=document.getElementById("hwzoom"),panWrap=document.getElementById("hwpanwrap"),pan=document.getElementById("hwpan");
+  zoomBox.hidden=!zoomPossible;panWrap.hidden=!large;
+  zoomBtn.textContent=large?"Целое слово":"Крупнее";
+  zoomBtn.setAttribute("aria-pressed",String(large));
+  pan.max=String(Math.max(0,W-viewW));
   if(u<H*.3-1&&innerHeight>innerWidth&&u<46) document.getElementById("turn").textContent="↻ Поверни телефон боком — буквы крупнее";
-  const wasWidth=innerWidth;
-  const onTurn=()=>{ if(Math.abs(innerWidth-wasWidth)>60){ stopSpeak(); runCleanups(); writeScreen(it,list,idx); } };
+  const wasWidth=innerWidth, wasHeight=innerHeight;
+  const redraw=(zoom)=>{const previous={canvas:ci,W,H,u,left,base};stopSpeak();runCleanups();writeScreen(it,list,idx,zoom,previous);};
+  const onTurn=()=>{ if(landscape!==window.matchMedia("(orientation: landscape)").matches||Math.abs(innerWidth-wasWidth)>60||Math.abs(innerHeight-wasHeight)>60) redraw(large); };
   addEventListener("resize",onTurn); onLeave(()=>removeEventListener("resize",onTurn));
   [cg,cd,ci].forEach(c=>{c.width=Math.round(W*dpr);c.height=Math.round(H*dpr);c.style.width=W+"px";c.style.height=H+"px";c.getContext("2d").setTransform(dpr,0,0,dpr,0,0);});
   const toPx=p=>({x:left+p[0]*u,y:base-p[1]*u});
@@ -923,6 +937,17 @@ function writeScreen(it,list,idx){
   })();
   // рисование пальцем / мышью — тонкий стержень
   const ix=ci.getContext("2d"); let drawing=false,last=null;
+  if(inkState&&inkState.canvas&&inkState.u>0){
+    const ratio=u/inkState.u;
+    ix.drawImage(inkState.canvas,left-inkState.left*ratio,base-inkState.base*ratio,inkState.W*ratio,inkState.H*ratio);
+  }
+  const setPan=value=>{
+    if(!large)return;
+    const next=Math.max(0,Math.min(W-viewW,Math.round(value)));
+    cw.scrollLeft=next;pan.value=String(cw.scrollLeft);
+    const note=document.getElementById("hmsg");note.style.left=(cw.scrollLeft+12)+"px";note.style.right="auto";note.style.width=Math.max(20,viewW-24)+"px";
+  };
+  zoomBtn.onclick=()=>redraw(!large);
   const pos=e=>{const r=ci.getBoundingClientRect();return {x:(e.clientX-r.left)*(W/r.width),y:(e.clientY-r.top)*(H/r.height)};};
   ix.lineCap="round"; ix.lineJoin="round"; ix.strokeStyle="#ff5c8a"; ix.lineWidth=Math.max(2.5,u*.07);
   ci.addEventListener("pointerdown",e=>{drawing=true;last=pos(e);ci.setPointerCapture(e.pointerId);ix.beginPath();ix.arc(last.x,last.y,ix.lineWidth/2,0,7);ix.fillStyle="#ff5c8a";ix.fill();e.preventDefault();});
@@ -931,6 +956,8 @@ function writeScreen(it,list,idx){
   const msg=(t,cls)=>{const m=document.getElementById("hmsg");m.style.display="block";m.textContent=t;m.className="note "+(cls||"");};
   // «Покажи»: карандаш пишет букву штрих за штрихом в правильном порядке и направлении
   let demoToken=0;
+  pan.oninput=()=>{demoToken++;cd.getContext("2d").clearRect(0,0,W,H);setPan(Number(pan.value));};
+  if(large)setPan(0);
   async function demo(){
     const my=++demoToken, x=cd.getContext("2d");
     x.clearRect(0,0,W,H);
@@ -951,6 +978,7 @@ function writeScreen(it,list,idx){
       if(many) for(let q=0;q<=k;q++){ const s=strokes[q];
         x.fillStyle="#ff9f43"; x.beginPath(); x.arc(labelMarks[q].x,labelMarks[q].y,labelRadius*.9,0,7); x.fill();
         x.fillStyle="#fff"; x.font=`800 ${r*1.1}px sans-serif`; x.textAlign="center"; x.textBaseline="middle"; x.fillText(q+1,labelMarks[q].x,labelMarks[q].y); }
+      if(tip&&large){if(tip.x>cw.scrollLeft+viewW*.80||tip.x<cw.scrollLeft+viewW*.08)setPan(tip.x-viewW*.35);}
       if(tip){ x.font=`${Math.max(24,u*.5)}px sans-serif`; x.textAlign="left"; x.textBaseline="bottom"; x.fillStyle="#000"; x.fillText("✏️",tip.x-2,tip.y+4); }
     };
     for(let k=0;k<strokes.length;k++){
@@ -963,7 +991,7 @@ function writeScreen(it,list,idx){
       if(my!==demoToken) return;
       await sleep(260); if(my!==demoToken) return;
     }
-    await sleep(1800); if(my===demoToken) x.clearRect(0,0,W,H);
+    await sleep(1800); if(my===demoToken){x.clearRect(0,0,W,H);if(large)setPan(0);}
   }
   // проверка: след должен лежать вдоль дорожки и покрывать её
   function check(){
@@ -999,7 +1027,7 @@ function writeScreen(it,list,idx){
   document.getElementById("hsay").onclick=()=>it.say&&it.say();
   const nx=document.getElementById("hnext"); if(nx) nx.onclick=()=>{nav.pop();go(writeScreen,list[idx+1],list,idx+1);};
   onLeave(()=>{demoToken++;});
-  later(()=>{ if(it.say) it.say(); demo(); },300);
+  if(!inkState)later(()=>{ if(it.say) it.say(); demo(); },300);
 }
 
 /* ============ ИГРЫ ============ */
@@ -1265,7 +1293,7 @@ function drawSettings(){
  <button class="btn block voiceTest" onclick="speak('Привет! Давай вместе учить английский!',{lang:'ru',explicit:true})" ${count?'':'disabled'}>🔊 Послушать новый голос</button>
  <label class="chk"><input type="checkbox" ${store.ruOn?'checked':''} onchange="store.ruOn=this.checked;save()"> Озвучивать по-русски перевод и подсказки</label></section>
  <section class="settingsBlock"><h3>Игры и доступность</h3><label class="chk"><input type="checkbox" ${store.sfx?'checked':''} onchange="store.sfx=this.checked;save()"> Звуки в играх</label><label class="chk"><input type="checkbox" ${store.noAnim?'checked':''} onchange="store.noAnim=this.checked;applyAnim();save()"> Уменьшить анимацию</label></section>
- <section class="settingsBlock"><button class="btn block voiceTest" onclick="drawAbout()">ⓘ О приложении и обновления</button></section><p id="prototypeNote">Английский квест • 1.2.1<br>Игры, словарь и прописи на основе English Kids 1.13.0.</p>
+ <section class="settingsBlock"><button class="btn block voiceTest" onclick="drawAbout()">ⓘ О приложении и обновления</button></section><p id="prototypeNote">Английский квест • 1.2.2<br>Игры, словарь и прописи на основе English Kids 1.13.0.</p>
  </div>`;
 }
 function settings(){const d=document.getElementById('quickSettings');drawSettings();if(!d.open)d.showModal();syncBackGuard();}
@@ -1273,7 +1301,7 @@ function settings(){const d=document.getElementById('quickSettings');drawSetting
 const RELEASE_REPO="borizzzru-dot/English-Quest";
 const RELEASE_BASE="https://github.com/"+RELEASE_REPO+"/releases";
 const RELEASE_API="https://api.github.com/repos/"+RELEASE_REPO+"/releases/latest";
-const CURRENT_VERSION="1.2.1";
+const CURRENT_VERSION="1.2.2";
 let nativeSeq=0;let updateState={message:"Проверка ещё не выполнялась.",apk:null,web:null,available:false}, updateChecking=false;
 const twelveHours=12*60*60*1000;
 function versionParts(tag){const m=/^v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})$/.exec(String(tag));return m?m.slice(1).map(Number):null}
