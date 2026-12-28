@@ -889,14 +889,23 @@ function writeScreen(it,list,idx,large=false,inkState=null){
   const landscape=window.matchMedia("(orientation: landscape)").matches;
   // Keep the canvas bitmap and touch coordinates aligned with the actual grid cell.
   const viewW=Math.max(1,Math.round(cw.clientWidth)||320), H=Math.max(1,Math.round(cw.clientHeight)||140), dpr=Math.min(2,window.devicePixelRatio||1);
-  const lay=hwLayout(it.text);
+  const lay=hwLayout(it.text), points=lay.strokes.flat();
+  // Centre the actual stroke bounds (not a nominal three-unit line with an empty descender).
+  // Capitals and short words otherwise appear about half a letter too high.
+  const minX=points.length?Math.min(...points.map(p=>p[0])):0;
+  const maxX=points.length?Math.max(...points.map(p=>p[0])):lay.width;
+  const minY=points.length?Math.min(...points.map(p=>p[1])):0;
+  const maxY=points.length?Math.max(...points.map(p=>p[1])):2;
+  const spanX=Math.max(.5,maxX-minX), spanY=Math.max(.5,maxY-minY);
+  const heightScale=Math.min(H*(landscape ? .30 : .27),H*.90/spanY);
   // Fit the full word by default. On landscape, an optional wider scrollable sheet
   // lets long words use the letter height of short words without chopping the word.
-  const idealW=Math.ceil(lay.width*H*.30/.93);
+  const idealW=Math.ceil(spanX*heightScale/.93);
   const zoomPossible=landscape&&idealW>viewW+24;
   large=!!(large&&zoomPossible);
   const W=large?Math.max(viewW,Math.min(1800,idealW)):viewW;
-  const u=Math.min(H*(landscape ? .30 : .27),W*(landscape ? .93 : .88)/lay.width), h=u, fs=u/.48, base=Math.round((H-3*u)/2+2*u), left=(W-lay.width*u)/2;
+  const u=Math.min(heightScale,W*(landscape ? .93 : .88)/spanX), h=u, fs=u/.48;
+  const base=Math.round(H/2+(minY+maxY)*u/2), left=(W-(minX+maxX)*u)/2;
   const zoomBox=document.getElementById("writingZoom"),zoomBtn=document.getElementById("hwzoom"),panWrap=document.getElementById("hwpanwrap"),pan=document.getElementById("hwpan");
   zoomBox.hidden=!zoomPossible;panWrap.hidden=!large;
   zoomBtn.textContent=large?"Целое слово":"Крупнее";
