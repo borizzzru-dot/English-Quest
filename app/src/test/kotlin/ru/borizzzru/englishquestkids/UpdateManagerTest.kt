@@ -5,6 +5,9 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.io.File
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import org.junit.Assert.assertArrayEquals
 import java.security.MessageDigest
 
 class UpdateManagerTest {
@@ -120,5 +123,32 @@ class UpdateManagerTest {
             file.writeText("short")
             UpdateManager.verifyFileDigest(file, UpdateManager.Release(7, "1.3.0", 100, hash, cert))
         } finally { file.delete() }
+    }
+    @Test fun copiesAuthenticatedBytesIntoInstallSession() {
+        val data = "verified update bytes".toByteArray()
+        val digest = MessageDigest.getInstance("SHA-256").digest(data)
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
+        val output = ByteArrayOutputStream()
+        val release = UpdateManager.Release(9, "1.3.0", data.size.toLong(), digest, cert)
+        UpdateManager.copyAndVerify(ByteArrayInputStream(data), output, release)
+        assertArrayEquals(data, output.toByteArray())
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsSameSizeTamperedSessionBytes() {
+        val release = UpdateManager.Release(9, "1.3.0", 4, hash, cert)
+        UpdateManager.copyAndVerify(ByteArrayInputStream("abcd".toByteArray()), ByteArrayOutputStream(), release)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsOversizedSessionBytes() {
+        val release = UpdateManager.Release(9, "1.3.0", 3, hash, cert)
+        UpdateManager.copyAndVerify(ByteArrayInputStream("abcd".toByteArray()), ByteArrayOutputStream(), release)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsTruncatedSessionBytes() {
+        val release = UpdateManager.Release(9, "1.3.0", 5, hash, cert)
+        UpdateManager.copyAndVerify(ByteArrayInputStream("abcd".toByteArray()), ByteArrayOutputStream(), release)
     }
 }

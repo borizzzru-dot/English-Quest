@@ -1,4 +1,4 @@
-"""Fail CI if app permissions expand beyond network and AndroidX internal receiver guard."""
+"""Fail CI if app permissions expand beyond network, user-confirmed APK installation, and AndroidX internal receiver guard."""
 import re
 import sys
 
@@ -10,7 +10,8 @@ name = package.group(1)
 if name not in {"ru.borizzzru.englishquestkids", "ru.borizzzru.englishquestkids.debug"}:
     sys.exit("Unexpected package: " + name)
 permissions = set(re.findall(r"^uses-permission[^:]*: name='([^']+)'", lines, re.M))
-allowed = {"android.permission.INTERNET", name + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"}
-if "android.permission.INTERNET" not in permissions or not permissions <= allowed:
+required = {"android.permission.INTERNET", "android.permission.REQUEST_INSTALL_PACKAGES"}
+allowed = required | {name + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"}
+if not required <= permissions or not permissions <= allowed:
     sys.exit("Unexpected permissions: " + repr(permissions))
 print("Expected APK permissions verified")
