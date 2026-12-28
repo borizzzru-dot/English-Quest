@@ -1,12 +1,14 @@
 package ru.borizzzru.englishquestkids
 
 import android.app.AlertDialog
+import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
-import android.provider.Settings
+import android.os.Build
+import android.provider.DocumentsContract
 import android.view.ViewGroup
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -15,8 +17,8 @@ import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.OnBackPressedCallback
-import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -28,7 +30,6 @@ import androidx.webkit.WebViewFeature
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
-import java.io.File
 import java.util.concurrent.Executors
 
 /** Native Kotlin host for the bundled, offline course. Only the update manager accesses the network. */
@@ -41,6 +42,39 @@ class MainActivity : ComponentActivity() {
     private var updateBusy = false
     private var backPending = false
     private var selectedRelease: UpdateManager.Release? = null
+
+    private data class PendingExport(val release: UpdateManager.Release, val id: String, val reply: JavaScriptReplyProxy)
+    private var pendingExport: PendingExport? = null
+    private val createUpdateDocument = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")
+    ) { uri ->
+        val pending = pendingExport
+        pendingExport = null
+        if (pending == null) return@registerForActivityResult
+        if (uri == null) {
+            updateBusy = false
+            send(pending.reply, response(pending.id, "exportUpdate", "ready", "Сохранение отменено. APK остаётся проверенным."))
+            return@registerForActivityResult
+        }
+        network.execute {
+            try {
+                val name = updater.exportToDocument(pending.release, uri)
+                runOnUiThread {
+                    updateBusy = false
+                    if (!disposed) showSavedFile(name, pending.id, pending.reply)
+                }
+            } catch (_: Exception) {
+                // ACTION_CREATE_DOCUMENT created a new destination; remove a failed partial copy only.
+                runCatching { DocumentsContract.deleteDocument(contentResolver, uri) }
+                runOnUiThread {
+                    updateBusy = false
+                    if (!disposed) send(pending.reply, response(pending.id, "exportUpdate", "ready",
+                        "Не удалось проверить сохранённый файл. Не открывайте неполную копию; попробуйте ещё раз."))
+                }
+            }
+        }
+    }
+
 
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -153,7 +187,7 @@ class MainActivity : ComponentActivity() {
                             if (!disposed && !updateBusy && selectedRelease == null && cached != null) {
                                 selectedRelease = cached
                                 send(reply, if (ready != null)
-                                    response(id, "restoreUpdate", "ready", "Обновление ${cached.name} скачано и проверено. Нажмите «Установить».")
+                                    response(id, "restoreUpdate", "ready", "Обновление ${cached.name} скачано и проверено. Нажмите «Установить через загрузки».")
                                 else response(id, "restoreUpdate", "available", "Доступно обновление ${cached.name}."))
                             }
                         }
@@ -162,7 +196,7 @@ class MainActivity : ComponentActivity() {
             }
             "checkUpdates" -> checkUpdates(id, reply, request.opt("force") is Boolean && request.optBoolean("force"))
             "downloadUpdate" -> downloadUpdate(id, reply)
-            "installUpdate" -> installUpdate(id, reply)
+            "exportUpdate" -> exportUpdate(id, reply)
             "openRelease" -> openRelease(id, reply)
             else -> send(reply, response(id, action, "error", "Неизвестная команда."))
         }
@@ -188,7 +222,7 @@ class MainActivity : ComponentActivity() {
                 updateBusy = false
                 if (!disposed) {
                     selectedRelease = result.release
-                    val out = if (ready != null) response(id, action, "ready", "Обновление ${result.release?.name} скачано и проверено. Нажмите «Установить».")
+                    val out = if (ready != null) response(id, action, "ready", "Обновление ${result.release?.name} скачано и проверено. Нажмите «Установить через загрузки».")
                         else response(id, action, result.state, result.message)
                     result.release?.let { release ->
                         out.safePut("versionName", release.name)
@@ -231,7 +265,7 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread {
                     updateBusy = false
                     if (!disposed) send(reply, response(id, action, "ready",
-                        "Обновление ${chosen.name} скачано и проверено. Нажмите «Установить»."))
+                        "Обновление ${chosen.name} скачано и проверено. Нажмите «Установить через загрузки»."))
                 }
             } catch (_: Exception) {
                 runOnUiThread {
@@ -243,56 +277,64 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** A separate tap starts Android's regular installer; the OS and user control installation. */
-    private fun installUpdate(id: String, reply: JavaScriptReplyProxy) {
-        val action = "installUpdate"
+    /** A separate tap exports the verified file to Downloads. Only the user opens it in Files. */
+    private fun exportUpdate(id: String, reply: JavaScriptReplyProxy) {
+        val action = "exportUpdate"
         val chosen = selectedRelease
         if (BuildConfig.DEBUG || updateBusy || chosen == null || chosen.code <= BuildConfig.VERSION_CODE) {
             send(reply, response(id, action, "error", "Сначала скачайте обновление."))
             return
         }
         updateBusy = true
-        send(reply, response(id, action, "verifying", "Повторно проверяем APK перед установкой…"))
+        send(reply, response(id, action, "verifying", "Повторно проверяем APK…"))
         network.execute {
             val file = updater.readyFile(chosen)
+            if (file == null) {
+                runOnUiThread {
+                    updateBusy = false
+                    if (!disposed) send(reply, response(id, action, "available",
+                        "Файл отсутствует или не прошёл проверку. Скачайте обновление заново."))
+                }
+                return@execute
+            }
+            if (Build.VERSION.SDK_INT >= 29) {
+                try {
+                    val name = updater.exportToDownloads(chosen)
+                    runOnUiThread {
+                        updateBusy = false
+                        if (!disposed) showSavedFile(name, id, reply)
+                    }
+                    return@execute
+                } catch (_: Exception) {
+                    // If the system Downloads provider is unavailable, offer the standard Save As dialog.
+                }
+            }
             runOnUiThread {
-                updateBusy = false
-                if (disposed) return@runOnUiThread
-                if (file == null) {
-                    send(reply, response(id, action, "available", "Файл отсутствует или не прошёл проверку. Скачайте обновление заново."))
-                    return@runOnUiThread
-                }
-                if (!packageManager.canRequestPackageInstalls()) {
-                    val ready = "Обновление проверено. Для установки Android требуется разрешение этого источника."
-                    send(reply, response(id, action, "ready", ready))
-                    AlertDialog.Builder(this)
-                        .setTitle("Разрешение Android")
-                        .setMessage("Android требует разрешить Английскому квесту открыть системный установщик. Защиту Play Protect не нужно отключать. Если защита блокирует обновление, отмените установку. После возврата нажмите «Установить» ещё раз.")
-                        .setNegativeButton("Отмена", null)
-                        .setPositiveButton("Настройки Android") { _, _ ->
-                            try {
-                                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
-                            } catch (_: ActivityNotFoundException) {
-                                send(reply, response(id, action, "ready", "Настройки недоступны. Установка не запущена."))
-                            }
-                        }.show()
-                    return@runOnUiThread
-                }
-                launchSystemInstaller(file, id, reply)
+                if (!disposed) requestSaveLocation(chosen, id, reply)
             }
         }
     }
 
-    private fun launchSystemInstaller(file: File, id: String, reply: JavaScriptReplyProxy) {
-        val action = "installUpdate"
+    private fun requestSaveLocation(release: UpdateManager.Release, id: String, reply: JavaScriptReplyProxy) {
+        pendingExport = PendingExport(release, id, reply)
+        send(reply, response(id, "exportUpdate", "verifying", "Выберите папку «Загрузки» для сохранения проверенного APK."))
         try {
-            val uri = FileProvider.getUriForFile(this, "$packageName.updates", file)
-            val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            startActivity(intent)
-            send(reply, response(id, action, "ready", "Открыт установщик Android. Подтвердите или отмените установку."))
-        } catch (_: Exception) {
-            send(reply, response(id, action, "ready", "Не удалось открыть установщик Android. Установка не запущена."))
+            createUpdateDocument.launch(updater.publicFileName(release))
+        } catch (_: ActivityNotFoundException) {
+            pendingExport = null
+            updateBusy = false
+            send(reply, response(id, "exportUpdate", "ready", "Не удалось открыть системное сохранение. Можно открыть официальный выпуск GitHub."))
+        }
+    }
+
+    private fun showSavedFile(name: String, id: String, reply: JavaScriptReplyProxy) {
+        val message = "Файл $name сохранён и проверен. Откройте его в системных загрузках и подтвердите установку в Android."
+        send(reply, response(id, "exportUpdate", "ready", message))
+        try {
+            startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
+            Toast.makeText(this, "Откройте файл $name", Toast.LENGTH_LONG).show()
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "Откройте приложение «Файлы» и папку, куда сохранили $name.", Toast.LENGTH_LONG).show()
         }
     }
 

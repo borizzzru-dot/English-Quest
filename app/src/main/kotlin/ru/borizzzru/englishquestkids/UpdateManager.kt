@@ -1,6 +1,11 @@
 package ru.borizzzru.englishquestkids
 
 import android.content.Context
+import android.content.ContentValues
+import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.annotation.RequiresApi
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
@@ -173,6 +178,95 @@ internal class UpdateManager(context: Context) {
             return target
         } finally {
             partial.delete()
+        }
+    }
+
+    fun publicFileName(release: Release) = "English_Quest_v${release.name}.apk"
+
+    /** On Android 10+, save only the verified APK as a visible, user-owned Download. */
+    @RequiresApi(29)
+    fun exportToDownloads(release: Release): String {
+        val file = readyFile(release) ?: throw IOException("Проверенный APK отсутствует.")
+        val resolver = context.contentResolver
+        val saved = prefs.getString("export_uri", null)
+        if (saved != null && prefs.getString("export_hash", null) == release.hash) {
+            val uri = Uri.parse(saved)
+            // Read only the exact previously created, app-owned Downloads item.
+            if (uri.scheme == "content" && uri.authority == "media" && runCatching {
+                verifyExportedBytes(uri, release); true
+            }.getOrDefault(false)) return displayName(uri, release)
+        }
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, publicFileName(release))
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/vnd.android.package-archive")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw IOException("Не удалось создать файл в загрузках.")
+        try {
+            copyVerified(file, uri, release)
+            val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+            if (resolver.update(uri, done, null, null) != 1) throw IOException("Не удалось завершить сохранение.")
+            prefs.edit().putString("export_uri", uri.toString()).putString("export_hash", release.hash).apply()
+            return displayName(uri, release)
+        } catch (e: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw e
+        }
+    }
+
+    /** Storage Access Framework destination chosen by the user; no storage permission is requested. */
+    fun exportToDocument(release: Release, uri: Uri): String {
+        require(uri.scheme == "content") { "Неожиданный адрес документа." }
+        val file = readyFile(release) ?: throw IOException("Проверенный APK отсутствует.")
+        copyVerified(file, uri, release)
+        return displayName(uri, release)
+    }
+
+    private fun displayName(uri: Uri, release: Release): String = runCatching {
+        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+            null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+    }.getOrNull()?.takeIf { it.isNotBlank() } ?: publicFileName(release)
+
+    private fun copyVerified(file: File, uri: Uri, release: Release) {
+        val resolver = context.contentResolver
+        val output = resolver.openOutputStream(uri, "w") ?: throw IOException("Не удалось открыть файл.")
+        output.use { out ->
+            file.inputStream().use { input ->
+                val buffer = ByteArray(32 * 1024)
+                var total = 0L
+                while (true) {
+                    if (Thread.currentThread().isInterrupted) throw IOException("Cancelled")
+                    val n = input.read(buffer)
+                    if (n == -1) break
+                    total += n
+                    if (total > release.bytes) throw IOException("Неверный размер.")
+                    out.write(buffer, 0, n)
+                }
+                if (total != release.bytes) throw IOException("Неполный файл.")
+                out.flush()
+            }
+        }
+        verifyExportedBytes(uri, release)
+    }
+
+    /** Read back the exported bytes so no incomplete or changed copy is announced as ready. */
+    private fun verifyExportedBytes(uri: Uri, release: Release) {
+        val stream = context.contentResolver.openInputStream(uri) ?: throw IOException("Не удалось прочитать файл.")
+        stream.use { input ->
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(32 * 1024)
+            var total = 0L
+            while (true) {
+                if (Thread.currentThread().isInterrupted) throw IOException("Cancelled")
+                val n = input.read(buffer)
+                if (n == -1) break
+                total += n
+                if (total > release.bytes) throw IOException("Неверный размер.")
+                digest.update(buffer, 0, n)
+            }
+            require(total == release.bytes && hex(digest.digest()) == release.hash) { "Сохранённый файл не совпадает с проверенным APK." }
         }
     }
 

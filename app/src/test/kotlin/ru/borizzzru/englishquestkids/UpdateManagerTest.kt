@@ -16,7 +16,7 @@ class UpdateManagerTest {
             .put("browser_download_url", "${UpdateManager.RELEASE_ROOT}/download/v1.3.0/$name")
 
     private fun manifest(): JSONObject = JSONObject().put("packageName", "ru.borizzzru.englishquestkids")
-        .put("versionName", "1.3.0").put("versionCode", 6).put("size", 100)
+        .put("versionName", "1.3.0").put("versionCode", 7).put("size", 100)
         .put("sha256", hash).put("certificateSha256", cert)
 
     private fun index(vararg assets: JSONObject): JSONObject = JSONObject().put("tag_name", "v1.3.0")
@@ -26,7 +26,7 @@ class UpdateManagerTest {
         val i = index(asset("english-quest-kids.apk", 100).put("digest", "sha256:$hash"))
         val tag = UpdateManager.validateIndex(i)
         val r = UpdateManager.parseRelease(tag, UpdateManager.exactAsset(i, tag, "english-quest-kids.apk"), manifest())
-        assertEquals(6L, r.code)
+        assertEquals(7L, r.code)
         assertEquals("1.3.0", r.name)
         assertEquals("${UpdateManager.RELEASE_ROOT}/tag/v1.3.0", r.releaseUrl())
         assertEquals("${UpdateManager.RELEASE_ROOT}/download/v1.3.0/english-quest-kids.apk", r.apkUrl())
@@ -96,7 +96,7 @@ class UpdateManagerTest {
         val file = File.createTempFile("eq-apk", ".apk")
         try {
             file.writeBytes(data)
-            UpdateManager.verifyFileDigest(file, UpdateManager.Release(6, "1.3.0", data.size.toLong(), checksum, cert))
+            UpdateManager.verifyFileDigest(file, UpdateManager.Release(7, "1.3.0", data.size.toLong(), checksum, cert))
         } finally { file.delete() }
     }
 
@@ -109,7 +109,7 @@ class UpdateManagerTest {
         try {
             data[0] = (data[0].toInt() xor 1).toByte()
             file.writeBytes(data)
-            UpdateManager.verifyFileDigest(file, UpdateManager.Release(6, "1.3.0", data.size.toLong(), checksum, cert))
+            UpdateManager.verifyFileDigest(file, UpdateManager.Release(7, "1.3.0", data.size.toLong(), checksum, cert))
         } finally { file.delete() }
     }
 
@@ -118,7 +118,7 @@ class UpdateManagerTest {
         val file = File.createTempFile("eq-apk", ".apk")
         try {
             file.writeText("short")
-            UpdateManager.verifyFileDigest(file, UpdateManager.Release(6, "1.3.0", 100, hash, cert))
+            UpdateManager.verifyFileDigest(file, UpdateManager.Release(7, "1.3.0", 100, hash, cert))
         } finally { file.delete() }
     }
 }
