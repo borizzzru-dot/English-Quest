@@ -2,8 +2,8 @@
     <style name="Theme.EnglishQuestKids" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:colorAccent">#087C83</item>
+        <item name="android:colorAccent">#17443A</item>
         <item name="android:windowActionModeOverlay">true</item>
-        <item name="android:windowBackground">#EAF6F4</item>
+        <item name="android:windowBackground">#FAF7EA</item>
     </style>
 </resources>

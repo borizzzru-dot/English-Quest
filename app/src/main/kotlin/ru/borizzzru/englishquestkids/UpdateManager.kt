@@ -1,0 +1,227 @@
+package ru.borizzzru.englishquestkids
+
+import android.content.Context
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.os.Build
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.util.Locale
+
+/** Checks release metadata only; downloading and installation are left to the browser and Android. */
+internal class UpdateManager(context: Context) {
+    private val context = context.applicationContext
+    private val prefs = this.context.getSharedPreferences("eq_updates", Context.MODE_PRIVATE)
+
+    data class Release(val code: Long, val name: String, val bytes: Long, val hash: String, val certHash: String) {
+        init {
+            require(code in 1L..Int.MAX_VALUE.toLong()) { "Некорректный versionCode." }
+            require(name.matches(VERSION)) { "Некорректная версия." }
+            require(bytes in 1L..MAX_APK_BYTES) { "Некорректный размер APK." }
+            require(hash.matches(SHA256)) { "Некорректная контрольная сумма APK." }
+            require(certHash.matches(SHA256)) { "Некорректный сертификат." }
+        }
+
+        fun releaseUrl() = "$RELEASE_ROOT/tag/v$name"
+    }
+
+    data class CheckResult(val state: String, val message: String, val release: Release? = null)
+
+    fun check(force: Boolean): CheckResult {
+        val age = System.currentTimeMillis() - prefs.getLong("time", 0L)
+        if (!force && age >= 0 && age < POLL_MS) return cached()
+        // Cache attempts, including failures, to avoid repeated unattended requests.
+        prefs.edit().putLong("time", System.currentTimeMillis()).apply()
+        val result = try {
+            val index = readJson(RELEASE_API, 128 * 1024)
+            val tag = validateIndex(index)
+            val manifestAsset = exactAsset(index, tag, MANIFEST_ASSET)
+            val apkAsset = exactAsset(index, tag, APK_ASSET)
+            require(manifestAsset.getLong("size") in 1L..8192L) { "Некорректный размер манифеста." }
+            val manifest = readJson(manifestAsset.getString("browser_download_url"), 8192)
+            val release = parseRelease(tag, apkAsset, manifest)
+            val installed = certificateFingerprints(packageInfo(context.packageName))
+            require(installed.size == 1 && release.certHash == installed[0]) {
+                "Сертификат выпуска не совпадает с установленным приложением."
+            }
+            resultFor(release)
+        } catch (_: MissingRelease) {
+            CheckResult("unavailable", "Опубликованный стабильный релиз пока не найден.")
+        } catch (_: RateLimited) {
+            CheckResult("unavailable", "GitHub временно ограничил запросы. Повторите позже.")
+        } catch (_: JSONException) {
+            CheckResult("unavailable", "Релиз неполон или не прошёл проверку безопасности.")
+        } catch (_: IllegalArgumentException) {
+            CheckResult("unavailable", "Релиз неполон или не прошёл проверку безопасности.")
+        } catch (_: Exception) {
+            CheckResult("offline", "Не удалось проверить обновления. Проверьте интернет.")
+        }
+        persist(result)
+        return result
+    }
+
+    private fun resultFor(release: Release): CheckResult =
+        if (release.code > BuildConfig.VERSION_CODE) CheckResult("available", "Доступно обновление ${release.name}.", release)
+        else CheckResult("current", "Установлена актуальная версия.")
+
+    private fun cached(): CheckResult {
+        val state = prefs.getString("state", "unavailable") ?: "unavailable"
+        val message = prefs.getString("message", "Проверка ещё не выполнялась.") ?: "Проверка ещё не выполнялась."
+        if (state == "available") {
+            return try {
+                val release = Release(prefs.getLong("code", 0), prefs.getString("name", null).orEmpty(),
+                    prefs.getLong("bytes", 0), prefs.getString("hash", null).orEmpty(), prefs.getString("cert", null).orEmpty())
+                resultFor(release)
+            } catch (_: IllegalArgumentException) {
+                CheckResult("unavailable", "Проверьте обновления вручную.")
+            }
+        }
+        return CheckResult(state, message)
+    }
+
+    private fun persist(result: CheckResult) {
+        val e = prefs.edit().putString("state", result.state).putString("message", result.message)
+        val release = result.release
+        if (release == null) {
+            e.remove("code").remove("name").remove("bytes").remove("hash").remove("cert")
+        } else {
+            e.putLong("code", release.code).putString("name", release.name).putLong("bytes", release.bytes)
+                .putString("hash", release.hash).putString("cert", release.certHash)
+        }
+        e.apply()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun packageInfo(name: String): PackageInfo =
+        context.packageManager.getPackageInfo(name,
+            if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES)
+
+    companion object {
+        const val RELEASE_REPO = "borizzzru-dot/English-Quest"
+        const val RELEASE_ROOT = "https://github.com/$RELEASE_REPO/releases"
+        private const val RELEASE_API = "https://api.github.com/repos/$RELEASE_REPO/releases/latest"
+        private const val APK_ASSET = "english-quest-kids.apk"
+        private const val MANIFEST_ASSET = "update.json"
+        private const val MAX_APK_BYTES = 100L * 1024 * 1024
+        private const val POLL_MS = 12L * 60 * 60 * 1000
+        private const val EXPECTED_PACKAGE = "ru.borizzzru.englishquestkids"
+        private val TRUSTED_HOSTS = setOf("api.github.com", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
+        private val VERSION = Regex("[0-9]{1,6}\\.[0-9]{1,6}\\.[0-9]{1,6}")
+        private val TAG = Regex("v[0-9]{1,6}\\.[0-9]{1,6}\\.[0-9]{1,6}")
+        private val SHA256 = Regex("[a-f0-9]{64}")
+
+        fun validateIndex(index: JSONObject): String {
+            require(index.opt("draft") is Boolean && !index.getBoolean("draft") &&
+                index.opt("prerelease") is Boolean && !index.getBoolean("prerelease")) { "Не стабильный релиз." }
+            val tag = index.getString("tag_name")
+            require(tag.matches(TAG)) { "Некорректный тег." }
+            return tag
+        }
+
+        fun exactAsset(index: JSONObject, tag: String, name: String): JSONObject {
+            val assets = index.getJSONArray("assets")
+            var found: JSONObject? = null
+            val expected = "$RELEASE_ROOT/download/$tag/$name"
+            for (i in 0 until assets.length()) {
+                val item = assets.getJSONObject(i)
+                if (item.optString("name") != name) continue
+                require(found == null) { "Дубликат файла выпуска." }
+                require(item.optString("state") == "uploaded" && item.getString("browser_download_url") == expected) {
+                    "Неожиданный адрес файла выпуска."
+                }
+                require(item.opt("size") is Number && item.getLong("size") > 0) { "Некорректный размер." }
+                found = item
+            }
+            return requireNotNull(found) { "Файл выпуска отсутствует." }
+        }
+
+        fun parseRelease(tag: String, apkAsset: JSONObject, manifest: JSONObject): Release {
+            require(manifest.getString("packageName") == EXPECTED_PACKAGE) { "Другой пакет." }
+            val name = manifest.getString("versionName")
+            require("v$name" == tag) { "Тег не соответствует манифесту." }
+            require(manifest.opt("versionCode") is Number && manifest.opt("size") is Number) { "Неверные поля манифеста." }
+            val code = manifest.getLong("versionCode")
+            val bytes = manifest.getLong("size")
+            require(bytes == apkAsset.getLong("size")) { "Размеры APK не совпадают." }
+            val hash = manifest.getString("sha256")
+            val cert = manifest.getString("certificateSha256")
+            val digest = apkAsset.optString("digest", "")
+            if (digest.isNotEmpty() && digest != "null") {
+                require("sha256:$hash" == digest.lowercase(Locale.ROOT)) { "Контрольные суммы не совпадают." }
+            }
+            return Release(code, name, bytes, hash, cert)
+        }
+
+        @Suppress("DEPRECATION")
+        private fun certificateFingerprints(info: PackageInfo): List<String> {
+            val signatures = if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners else info.signatures
+            return signatures.orEmpty().map { signature ->
+                hex(MessageDigest.getInstance("SHA-256").digest(signature.toByteArray()))
+            }.sorted()
+        }
+
+        private fun readJson(url: String, maxBytes: Int): JSONObject {
+            val h = connect(url)
+            try {
+                when (h.responseCode) {
+                    404 -> throw MissingRelease()
+                    403, 429 -> throw RateLimited()
+                    200 -> Unit
+                    else -> throw IOException("Manifest unavailable")
+                }
+                h.inputStream.use { input ->
+                    val out = ByteArrayOutputStream()
+                    val b = ByteArray(4096)
+                    var n = input.read(b)
+                    while (n != -1) {
+                        if (out.size() + n > maxBytes) throw IOException("Oversize JSON")
+                        out.write(b, 0, n)
+                        n = input.read(b)
+                    }
+                    return JSONObject(out.toString(Charsets.UTF_8.name()))
+                }
+            } finally {
+                h.disconnect()
+            }
+        }
+
+        @Suppress("DEPRECATION")
+        private fun connect(address: String): HttpURLConnection {
+            var url = URL(address)
+            repeat(6) {
+                if (url.protocol != "https" || url.host !in TRUSTED_HOSTS ||
+                    url.userInfo != null || (url.port != -1 && url.port != 443)) {
+                    throw IOException("Unexpected update host")
+                }
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 8000
+                    readTimeout = 15000
+                    useCaches = false
+                    setRequestProperty("User-Agent", "EnglishQuestKids/${BuildConfig.VERSION_NAME}")
+                    setRequestProperty("Accept", if (url.host == "api.github.com") "application/vnd.github+json" else "*/*")
+                }
+                val code = try { conn.responseCode } catch (e: IOException) {
+                    conn.disconnect()
+                    throw e
+                }
+                if (code !in setOf(301, 302, 303, 307, 308)) return conn
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (location == null) throw IOException("Missing redirect")
+                url = URL(url, location)
+            }
+            throw IOException("Too many redirects")
+        }
+
+        private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 255) }
+    }
+
+    private class MissingRelease : IOException()
+    private class RateLimited : IOException()
+}

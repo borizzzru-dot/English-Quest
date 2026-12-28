@@ -118,5 +118,5 @@ jobs:
             gh release upload "$RELEASE_TAG" release/english-quest-kids.apk release/update.json "$web"
           else
             gh release create "$RELEASE_TAG" release/english-quest-kids.apk release/update.json "$web" \
-              --verify-tag --latest --title "Английский квест Kids $RELEASE_TAG" --generate-notes
+              --verify-tag --latest --title "Английский квест $RELEASE_TAG" --generate-notes
           fi

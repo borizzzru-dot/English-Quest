@@ -182,10 +182,14 @@ const ALPHABET=[["A","apple","🍎"],["B","banana","🍌"],["C","cat","🐱"],["
 const DIGITS=[["0","zero","0️⃣","ноль"],["1","one","1️⃣","один"],["2","two","2️⃣","два"],["3","three","3️⃣","три"],["4","four","4️⃣","четыре"],["5","five","5️⃣","пять"],["6","six","6️⃣","шесть"],["7","seven","7️⃣","семь"],["8","eight","8️⃣","восемь"],["9","nine","9️⃣","девять"],["10","ten","🔟","десять"]];
 
 /* ============ СОХРАНЕНИЕ ============ */
-const APP_VERSION="1.0.1", REPO="borizzzru-dot/English-Quest";
+const APP_VERSION="1.1.0", REPO="borizzzru-dot/English-Quest";
 let APP=false; // true, когда открыто из Windows-программы (EXE) — есть локальный сервер
-let store={stars:{},hw:{},rate:0.88,ruOn:true,sfx:true,noAnim:false,days:{},stk:[],srs:{},lessons:0,theme:"light",accent:"ocean",autoUpdates:false,lastUpdateAttempt:0};
-try{ const s=localStorage.getItem("english_quest_v2_prototype"); if(s) Object.assign(store,JSON.parse(s)); }catch(e){}
+let store={stars:{},hw:{},rate:0.88,ruOn:true,sfx:true,noAnim:false,days:{},stk:[],srs:{},lessons:0,theme:"light",accent:"forest",selectedGrade:2,autoUpdates:false,lastUpdateAttempt:0};
+try{ const saved=localStorage.getItem("english_quest_v2_prototype"); if(saved) Object.assign(store,JSON.parse(saved)); }catch(e){}
+ // v1.1.0: migrate only the old default appearance, never overwrite chosen secondary styles or progress.
+ if(store.designVersion!==1){if(store.theme==="light"&&store.accent==="ocean")store.accent="forest";store.designVersion=1;}
+ if(![2,3,4].includes(Number(store.selectedGrade)))store.selectedGrade=2;
+ store.selectedGrade=Number(store.selectedGrade);
 let saveTimer=null;
 function applyAnim(){ document.body.classList.toggle("noanim",!!store.noAnim); }
 function save(){
@@ -389,9 +393,9 @@ function confetti(n=90){
 // итоговый экран любой игры
 // ===== «Урок на 5 минут»: слова → слушание → игра → повторение, шаги идут подряд =====
 let LESSON=null;
-function nextTopic(){
-  for(const g of [2,3,4]) for(let i=0;i<DATA[g].length;i++) if((store.stars[DATA[g][i].id]||0)<3) return {g,i};
-  return {g:2,i:Math.floor(Math.random()*DATA[2].length)};
+function nextTopic(g=store.selectedGrade){
+  const remaining=DATA[g].findIndex(t=>(store.stars[t.id]||0)<3);
+  return {g,i:remaining>=0?remaining:0};
 }
 function startLesson(){
   const {g,i}=nextTopic();
@@ -431,29 +435,95 @@ function resultScreen({t,score,total,stars,again,title="Результат",extr
 const starsFor=(ok,total)=>{const p=ok/total;return p>=.9?3:p>=.6?2:p>0?1:0;};
 
 /* ============ ЭКРАНЫ ОБУЧЕНИЯ ============ */
+const QUEST_ICONS={
+  map:'<path d="M3 5l9 3 9-3v14l-9 3-9-3V5zm9 3v14" />',
+  repeat:'<path d="M3 11a9 9 0 1 1 2 7M3 3v8h8" />',
+  settings:'<path d="M12 2l9 4-2 11-7 5-7-5L3 6l9-4z" />',
+  gear:'<circle cx="12" cy="12" r="3.3"/><path d="M12 2l1.7 3 2.7.8 3-1 2 3.5-2.2 2.3v2.8l2.2 2.3-2 3.5-3-1-2.7.8L12 22l-1.7-3-2.7-.8-3 1-2-3.5 2.2-2.3v-2.8L2.6 8.3l2-3.5 3 1 2.7-.8z"/>',
+  chevron:'<path d="m9 5 7 7-7 7"/>',
+  check:'<path d="m5 12 4 4 10-10"/>'
+};
+function questIcon(id){return `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${QUEST_ICONS[id]}</svg>`;}
+function questHeader(){
+ return `<header class="questHeader"><div class="questBrand"><span class="questLogo">${questIcon("map")}</span><h1>Английский квест</h1></div><button class="questStars" id="prg" aria-label="Мои успехи: ${totalStars()} звёзд"><span aria-hidden="true">★</span> ${totalStars()}</button><button class="questGear" aria-label="Настройки" title="Настройки" onclick="settings()">${questIcon("gear")}</button></header>`;
+}
+function questNav(active){
+ return `<nav class="questNav" aria-label="Основная навигация">${[["map","Карта"],["repeat","Повторить"],["settings","Настройки"]].map(([id,label])=>`<button type="button" data-quest-nav="${id}" class="${id===active?"active":""}" ${id===active?'aria-current="page"':""}><span class="questNavIcon">${questIcon(id)}${id==="repeat"&&dueWords().length?`<i class="questBadge">${dueWords().length}</i>`:""}</span><span>${label}</span></button>`).join("")}</nav>`;
+}
+function bindQuestNav(){
+ document.getElementById("prg").onclick=()=>go(progressScreen);
+ $app.querySelectorAll("[data-quest-nav]").forEach(btn=>btn.onclick=()=>{
+  const id=btn.dataset.questNav;
+  if(id==="map"){if(curScreen!=="home"){home();window.scrollTo(0,0);}}
+  else if(id==="repeat"){if(curScreen!=="repeat")go(repeatScreen);}
+  else settings();
+ });
+}
+const ROUTE_TITLES={2:["Первые","открытия"],3:["Большое","приключение"],4:["Время","открытий"]};
+function questLandscape(){
+ return `<svg class="questLandscape" viewBox="0 0 320 216" preserveAspectRatio="xMaxYMax slice" aria-hidden="true"><circle cx="223" cy="62" r="41" fill="var(--quest-gold)"/><g fill="#ecf3c4"><circle cx="96" cy="28" r="3"/><circle cx="271" cy="27" r="2"/><circle cx="299" cy="64" r="2"/></g><path d="M0 163l40-45 35 9 46-36 44 45 48-35 40 24 25-10 42 20v81H0z" fill="#557f68"/><path d="M0 169l51-15 28 12 52 21 49-41 33-20 41 15 40-19 26 24v70H0z" fill="#356550"/><path d="M0 202l53-7 48-38 78 27 53-24 30-9 58 22v43H0z" fill="#6a9a7b"/><path d="M79 216l101-23 59-33" stroke="var(--quest-gold)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/><g fill="#17443a"><path d="M42 172l13-25 13 25zM64 174l13-26 13 26zM251 170l12-24 12 24zM287 161l12-24 12 24z"/></g><path d="M240 128h23v17q0 3-3 3h-5v-10h-7v10h-5q-3 0-3-3z" fill="#fffdf3"/><path d="M234 130l18-15 18 15z" fill="#bc6c4c"/></svg>`;
+}
+function questRow({emoji,title,subtitle,action,next=false,done=false,stars=0,index=0}){
+ return `<button type="button" class="questRow ${next?"next":""} ${done?"done":""}" data-quest-action="${action}" data-index="${index}"><span class="questEmoji" aria-hidden="true">${emoji}</span><span class="questRowText"><strong>${title}</strong><small>${subtitle}</small></span>${done?`<span class="questRowEnd complete" aria-label="Пройдено">${questIcon("check")}</span>`:stars>0?`<span class="questRowEnd partial" aria-label="${stars} из 3 звёзд">${"★".repeat(stars)}</span>`:`<span class="questRowEnd">${questIcon("chevron")}</span>`}</button>`;
+}
+function bindQuestRows(){
+ $app.querySelectorAll("[data-quest-action]").forEach(btn=>btn.onclick=()=>{
+  const id=btn.dataset.questAction, g=store.selectedGrade;
+  if(id==="topic")go(topicMenu,g,Number(btn.dataset.index));
+  else if(id==="mix")go(topicMenu,g,"mix");
+  else if(id==="srs")go(topicMenu,2,"srs");
+  else if(id==="read")go(readMenu);
+  else if(id==="write")go(hwMenu);
+  else if(id==="progress")go(progressScreen);
+ });
+}
+function practiceRows(){
+ return [
+  {emoji:"🎲",title:"Все слова "+store.selectedGrade+" класса",subtitle:"Повторение · 6 игр",action:"mix"},
+  {emoji:"📖",title:"Чтение",subtitle:"Короткие рассказы с озвучкой",action:"read"},
+  {emoji:"✍️",title:"Прописи",subtitle:"Буквы, цифры и слова",action:"write"},
+  {emoji:"🏅",title:"Мои успехи",subtitle:"Звёзды, наклейки и цель на сегодня",action:"progress"}
+ ].map(questRow).join("");
+}
 function home(){
   curScreen="home"; LESSON=null; stopSpeak(); runCleanups(); nav=[[home,[]]];
-  const nt=nextTopic(), ntt=DATA[nt.g][nt.i], dueN=dueWords().length;
-  $app.innerHTML=`
-  <div class="homewrap">${header("English Quest",false)}
-  <div class="main"><div class="hero heroCard"><div class="heroCopy"><div class="eyebrow">Ежедневное приключение</div><h2>Привет, я Пикс!</h2><p>${dueN?`Пора повторить слова 🔁 (${dueN})`:`Дальше: ${ntt.emoji} ${ntt.title}`}</p><button class="btn primary lessonbtn" id="lesson">▶ Урок на 5 минут</button></div><svg class="heroArt" viewBox="0 0 170 180" role="img" aria-label="Совёнок Пикс"><ellipse cx="87" cy="166" rx="55" ry="8" fill="#153b43" opacity=".3"/><path d="M44 52 32 17Q30 9 42 15L65 32Q84 23 103 32L132 15Q143 10 139 23L127 54" fill="#42cfbc" stroke="#16878c" stroke-width="4" stroke-linejoin="round"/><path d="M43 82Q22 89 18 113Q19 130 39 120L57 103M127 84Q150 88 152 111Q152 124 133 118L117 105" fill="#269c9a" stroke="#117680" stroke-width="4" stroke-linecap="round"/><rect x="37" y="31" width="100" height="126" rx="48" fill="#52cdb7" stroke="#16878c" stroke-width="4"/><ellipse cx="87" cy="126" rx="31" ry="25" fill="#b4f5d9"/><path d="M45 71Q45 46 67 46 84 46 87 68 93 46 112 46 132 46 133 71 132 96 113 96 93 96 87 82 79 96 66 96 45 96 45 71" fill="#fffbe7"/><ellipse cx="67" cy="73" rx="11" ry="14" fill="#263952"/><ellipse cx="110" cy="73" rx="11" ry="14" fill="#263952"/><circle cx="71" cy="68" r="4" fill="white"/><circle cx="114" cy="68" r="4" fill="white"/><path d="M77 85q10-5 20 0L87 99Z" fill="#ffca61" stroke="#c58d37" stroke-width="2"/><ellipse cx="51" cy="89" rx="6" ry="4" fill="#ffa89c"/><ellipse cx="125" cy="89" rx="6" ry="4" fill="#ffa89c"/><path d="M44 114q43 15 85-1l3 13q-45 16-90 0z" fill="#ffbf65" stroke="#d89c46" stroke-width="2"/><path d="M112 127 127 131 121 155 108 148Z" fill="#ffc46b" stroke="#d89c46" stroke-width="2"/><path d="M58 154q-15 7-9 12h22q8-4 5-12M99 154q-2 12 8 12h21q5-7-9-12" fill="#ffc46b" stroke="#d89c46" stroke-width="2"/></svg></div>
-  <div class="grades">
-    ${[2,3,4].map(g=>`<button class="grade g${g}" data-g="${g}"><span class="n">${g}</span><span class="t"><i>${g} </i>класс<small>${DATA[g].length} тем · ${DATA[g].reduce((a,t)=>a+t.words.length,0)} слов · 6 игр</small></span></button>`).join("")}
-    <button class="grade gread" id="rd"><span class="n">📖</span><span class="t">Чтение<small>короткие рассказы: нажимай на слова</small></span></button>
-    <button class="grade ghw" id="hw"><span class="n">✍️</span><span class="t">Прописи<small>буквы, цифры и слова: пиши пальцем или мышкой</small></span></button>
-  </div></div>
-  <div id="prototypeNote">English Quest Kids • 1.0.1 · обучение офлайн</div>
-  <div class="bottomspace"></div>
-  <div class="bottombar"><button class="btn" id="prg">🏅 Успехи${dueWords().length?` <span class="dueb">${dueWords().length}</span>`:""}</button></div></div>`;
+  const g=store.selectedGrade, topics=DATA[g], count=topics.filter(t=>(store.stars[t.id]||0)>=3).length;
+  const next=topics.findIndex(t=>(store.stars[t.id]||0)<3), route=ROUTE_TITLES[g];
+  $app.innerHTML=`<div class="questPage">
+    ${questHeader()}
+    <main class="questMain">
+      <div class="questGradeBar" role="group" aria-label="Выбери класс">${[2,3,4].map(n=>`<button type="button" class="${n===g?"selected":""}" aria-pressed="${n===g}" data-quest-grade="${n}">${n} класс</button>`).join("")}</div>
+      <section class="questRoute" aria-label="Маршрут ${g} класса">
+        <div class="questRouteIntro">${questLandscape()}<div class="questRouteText"><p class="questKicker">Маршрут · ${g} класс</p><h2>${route[0]}<br>${route[1]}</h2><p class="questPassed">Пройдено ${count} из ${topics.length}</p></div></div>
+        <div class="questRouteProgress" role="progressbar" aria-valuenow="${count}" aria-valuemin="0" aria-valuemax="${topics.length}" aria-label="Пройдено тем"><span style="width:${count*100/topics.length}%"></span></div>
+        <button class="questStart" id="lesson">${count===topics.length?"Повторить маршрут":count?"Продолжить маршрут":"Начать маршрут"}</button>
+      </section>
+      <section class="questSection"><h2>Темы</h2><div class="questRows">${topics.map((t,i)=>{
+        const stars=store.stars[t.id]||0, done=stars>=3;
+        return questRow({emoji:t.emoji,title:t.title,subtitle:done?"Пройдено · 3 звезды":i===next?"Следующий урок":`Урок ${i+1}${stars?" · "+stars+" из 3 звёзд":""}`,action:"topic",index:i,next:i===next,done,stars});
+      }).join("")}</div></section>
+      <section class="questSection"><h2>Ещё занятия</h2><div class="questRows">${practiceRows()}</div></section>
+      <p class="questFootnote">Английский квест · ${APP_VERSION} · обучение офлайн</p>
+    </main>
+    ${questNav("map")}
+  </div>`;
   document.getElementById("lesson").onclick=startLesson;
-  document.getElementById("prg").onclick=()=>go(progressScreen);
-
-  document.getElementById("hw").onclick=()=>go(hwMenu);
-  document.getElementById("rd").onclick=()=>go(readMenu);
-  $app.querySelectorAll(".grade[data-g]").forEach(b=>b.onclick=()=>go(topics,+b.dataset.g));syncBackGuard();
+  $app.querySelectorAll("[data-quest-grade]").forEach(b=>b.onclick=()=>{store.selectedGrade=Number(b.dataset.questGrade);save();home();window.scrollTo(0,0);});
+  bindQuestRows();bindQuestNav();syncBackGuard();
+}
+function repeatScreen(){
+ curScreen="repeat";
+ const due=dueWords().length;
+ $app.innerHTML=`<div class="questPage">${questHeader()}<main class="questMain">
+  <section class="questSection repeatIntro"><h2>Повторить</h2><p>Чуть-чуть каждый день — и английский станет легче!</p></section>
+  <div class="questGradeBar" role="group" aria-label="Выбери класс">${[2,3,4].map(n=>`<button type="button" class="${n===store.selectedGrade?"selected":""}" aria-pressed="${n===store.selectedGrade}" data-quest-grade="${n}">${n} класс</button>`).join("")}</div>
+  <section class="questSection"><h2>На сегодня</h2><div class="questRows">${due?questRow({emoji:"🔁",title:"Повторение дня",subtitle:`Слов для повторения: ${due}`,action:"srs",next:true}):'<div class="questEmpty"><span>✓</span><div><strong>Все слова на сегодня повторены</strong><small>Выбери любую игру, чтобы потренироваться ещё.</small></div></div>'}</div></section>
+  <section class="questSection"><h2>Тренировки</h2><div class="questRows">${practiceRows()}</div></section>
+ </main>${questNav("repeat")}</div>`;
+ $app.querySelectorAll("[data-quest-grade]").forEach(b=>b.onclick=()=>{store.selectedGrade=Number(b.dataset.questGrade);save();repeatScreen();});
+ bindQuestRows();bindQuestNav();
 }
 
-// панель с клавиатурой прижата к низу экрана на всю ширину; освобождаем под неё место
 function dockPad(id){
   const el=document.getElementById(id); if(!el) return;
   const set=()=>{ $app.style.paddingBottom=Math.max(0,innerHeight-el.getBoundingClientRect().top+16)+"px"; };
@@ -1241,12 +1311,12 @@ function gSentence(g,i){
   round();
 }
 
-const palettes=[['ocean','Мята','#087c83'],['violet','Сирень','#7352bd'],['coral','Коралл','#bb5149'],['blue','Небо','#376cb9']];
+const palettes=[['forest','Лес','#17443a'],['ocean','Мята','#087c83'],['violet','Сирень','#7352bd'],['coral','Коралл','#bb5149'],['blue','Небо','#376cb9']];
 const themes=[['light','☀','Светлая'],['dark','☾','Тёмная'],['glass','◉','Стекло']];
 function applyTheme(){
- const t=themes.some(x=>x[0]===store.theme)?store.theme:'light', a=palettes.some(x=>x[0]===store.accent)?store.accent:'ocean';
+ const t=themes.some(x=>x[0]===store.theme)?store.theme:'light', a=palettes.some(x=>x[0]===store.accent)?store.accent:'forest';
  document.documentElement.dataset.theme=t;document.documentElement.dataset.accent=a;
- document.querySelector('meta[name=theme-color]').content=getComputedStyle(document.documentElement).getPropertyValue('--blue').trim();
+ document.querySelector('meta[name=theme-color]').content=getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
 }
 function pickTheme(k){store.theme=k;applyTheme();save();drawSettings()}
 function pickAccent(k){store.accent=k;applyTheme();save();drawSettings()}
@@ -1263,7 +1333,7 @@ function drawSettings(){
  <button class="btn block voiceTest" onclick="speak('Привет! Давай вместе учить английский!',{lang:'ru',explicit:true})" ${count?'':'disabled'}>🔊 Послушать новый голос</button>
  <label class="chk"><input type="checkbox" ${store.ruOn?'checked':''} onchange="store.ruOn=this.checked;save()"> Озвучивать по-русски перевод и подсказки</label></section>
  <section class="settingsBlock"><h3>Игры и доступность</h3><label class="chk"><input type="checkbox" ${store.sfx?'checked':''} onchange="store.sfx=this.checked;save()"> Звуки в играх</label><label class="chk"><input type="checkbox" ${store.noAnim?'checked':''} onchange="store.noAnim=this.checked;applyAnim();save()"> Уменьшить анимацию</label></section>
- <section class="settingsBlock"><button class="btn block voiceTest" onclick="drawAbout()">ⓘ О приложении и обновления</button></section><p id="prototypeNote">English Quest Kids • 1.0.1<br>Игры, словарь и прописи на основе English Kids 1.13.0.</p>
+ <section class="settingsBlock"><button class="btn block voiceTest" onclick="drawAbout()">ⓘ О приложении и обновления</button></section><p id="prototypeNote">Английский квест • 1.1.0<br>Игры, словарь и прописи на основе English Kids 1.13.0.</p>
  </div>`;
 }
 function settings(){const d=document.getElementById('quickSettings');drawSettings();if(!d.open)d.showModal();syncBackGuard();}
@@ -1271,7 +1341,7 @@ function settings(){const d=document.getElementById('quickSettings');drawSetting
 const RELEASE_REPO="borizzzru-dot/English-Quest";
 const RELEASE_BASE="https://github.com/"+RELEASE_REPO+"/releases";
 const RELEASE_API="https://api.github.com/repos/"+RELEASE_REPO+"/releases/latest";
-const CURRENT_VERSION="1.0.1";
+const CURRENT_VERSION="1.1.0";
 let nativeSeq=0;let updateState={message:"Проверка ещё не выполнялась.",apk:null,web:null,available:false}, updateChecking=false;
 const twelveHours=12*60*60*1000;
 function versionParts(tag){const m=/^v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})$/.exec(String(tag));return m?m.slice(1).map(Number):null}
@@ -1327,13 +1397,13 @@ function openRelease(){if(!isAndroid()||!updateState.available)return;try{window
 function setAutoUpdate(value){store.autoUpdates=!!value;save();if(value)checkUpdates(false)}
 function drawAbout(){
  modalScreen="about";const d=document.getElementById("quickSettings");
- d.innerHTML=`<div class="settingsHead"><div class="headingBack"><button aria-label="Назад в настройки" onclick="drawSettings()">‹</button><h2>О приложении</h2></div><button aria-label="Закрыть настройки" onclick="document.getElementById('quickSettings').close()">×</button></div><div class="settingsBody"><section class="settingsBlock"><div class="aboutInfo"><span class="aboutLogo">EQ</span><div><strong>English Quest Kids</strong><p>Версия ${CURRENT_VERSION} · ${isAndroid()?"Android":"Windows / браузер"}</p></div></div><ul class="aboutList"><li>Для изучения английского языка в 2–4 классах · 154 слова, примеры и 6 коротких историй.</li><li>Шесть мини-игр, обучение, прописи и сохранение прогресса офлайн.</li><li>Нейросетевая озвучка: Kokoro (EN), Оксана · Silero (RU). Системный голос не используется.</li></ul></section><section class="settingsBlock"><h3>Обновления</h3><p>Проверка через публичные выпуски GitHub. Интернет нужен только для обновления, а не обучения.</p><div class="updateState" id="updateStatus" role="status"></div><button id="checkUpdateBtn" class="btn primary block" onclick="checkUpdates(true)">↻ Проверить обновление</button><button id="nativeUpdateBtn" class="btn green block voiceTest" onclick="openRelease()" hidden>Открыть обновление на GitHub</button><a id="webUpdate" class="btn green block updateLink" rel="noopener noreferrer" target="_blank" hidden>Скачать веб-обновление ZIP</a><a id="androidApk" class="btn block updateLink" rel="noopener noreferrer" target="_blank" hidden>Скачать Android APK</a><label class="chk"><input type="checkbox" ${store.autoUpdates?"checked":""} onchange="setAutoUpdate(this.checked)"> Проверять обновления автоматически</label><p>При включении проверка на запуске выполняется не чаще одного раза в 12 часов. Новая версия открывается на официальной странице GitHub в браузере. Приложение не устанавливает APK и не запрашивает разрешение на установку приложений.</p></section>${isAndroid()?"":`<section class="settingsBlock"><a class="btn block updateLink" href="${RELEASE_BASE}" target="_blank" rel="noopener noreferrer">Страница выпусков GitHub</a></section>`}</div>`;
+ d.innerHTML=`<div class="settingsHead"><div class="headingBack"><button aria-label="Назад в настройки" onclick="drawSettings()">‹</button><h2>О приложении</h2></div><button aria-label="Закрыть настройки" onclick="document.getElementById('quickSettings').close()">×</button></div><div class="settingsBody"><section class="settingsBlock"><div class="aboutInfo"><span class="aboutLogo">${questIcon("map")}</span><div><strong>Английский квест</strong><p>Версия ${CURRENT_VERSION} · ${isAndroid()?"Android":"Windows / браузер"}</p></div></div><ul class="aboutList"><li>Для изучения английского языка в 2–4 классах · 154 слова, примеры и 6 коротких историй.</li><li>Шесть мини-игр, обучение, прописи и сохранение прогресса офлайн.</li><li>Нейросетевая озвучка: Kokoro (EN), Оксана · Silero (RU). Системный голос не используется.</li></ul></section><section class="settingsBlock"><h3>Обновления</h3><p>Проверка через публичные выпуски GitHub. Интернет нужен только для обновления, а не обучения.</p><div class="updateState" id="updateStatus" role="status"></div><button id="checkUpdateBtn" class="btn primary block" onclick="checkUpdates(true)">↻ Проверить обновление</button><button id="nativeUpdateBtn" class="btn green block voiceTest" onclick="openRelease()" hidden>Открыть обновление на GitHub</button><a id="webUpdate" class="btn green block updateLink" rel="noopener noreferrer" target="_blank" hidden>Скачать веб-обновление ZIP</a><a id="androidApk" class="btn block updateLink" rel="noopener noreferrer" target="_blank" hidden>Скачать Android APK</a><label class="chk"><input type="checkbox" ${store.autoUpdates?"checked":""} onchange="setAutoUpdate(this.checked)"> Проверять обновления автоматически</label><p>При включении проверка на запуске выполняется не чаще одного раза в 12 часов. Новая версия открывается на официальной странице GitHub в браузере. Приложение не устанавливает APK и не запрашивает разрешение на установку приложений.</p></section>${isAndroid()?"":`<section class="settingsBlock"><a class="btn block updateLink" href="${RELEASE_BASE}" target="_blank" rel="noopener noreferrer">Страница выпусков GitHub</a></section>`}</div>`;
  d.scrollTop=0;paintUpdate();
 }
 
 
 /* ============ ЗАПУСК ============ */
-function init(){applyAnim();applyTheme();registerHistory();home();registerNativeUpdateBridge();if(store.autoUpdates)checkUpdates(false);}
+function init(){applyAnim();applyTheme();save();registerHistory();home();registerNativeUpdateBridge();if(store.autoUpdates)checkUpdates(false);}
 document.getElementById("quickSettings").addEventListener("close",()=>{modalScreen="settings";stopSpeak();syncBackGuard()});
 init();
 
