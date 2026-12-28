@@ -31,6 +31,14 @@ jobs:
           python3 tools/verify_voice_assets.py
       - name: Unit tests, lint, debug APK and unsigned release candidate
         run: bash gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
+      - name: Verify minimal APK permissions
+        run: |
+          set -euo pipefail
+          aapt="$ANDROID_HOME/build-tools/36.0.0/aapt"
+          for apk in app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/release/app-release-unsigned.apk; do
+            "$aapt" dump permissions "$apk"
+            "$aapt" dump permissions "$apk" | python3 tools/verify_apk_permissions.py
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: english-quest-kids-debug

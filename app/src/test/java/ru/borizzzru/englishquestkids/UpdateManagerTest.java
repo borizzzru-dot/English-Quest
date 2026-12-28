@@ -31,7 +31,7 @@ public class UpdateManagerTest {
                 UpdateManager.exactAsset(i,tag,"english-quest-kids.apk"), manifest());
         assertEquals(2, r.code);
         assertEquals("1.1.0", r.name);
-        assertEquals(UpdateManager.RELEASE_ROOT+"/download/v1.1.0/english-quest-kids.apk",r.apkUrl());
+        assertEquals(UpdateManager.RELEASE_ROOT+"/tag/v1.1.0",r.releaseUrl());
     }
 
     @Test(expected = IllegalArgumentException.class)

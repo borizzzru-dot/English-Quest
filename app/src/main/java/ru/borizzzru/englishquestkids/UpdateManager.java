@@ -7,22 +7,17 @@ import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.os.Build;
 
-import androidx.core.content.pm.PackageInfoCompat;
 
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Locale;
@@ -31,7 +26,7 @@ import java.util.Set;
 import java.util.HashSet;
 import java.util.Collections;
 
-/** Only downloads a newer signed package from an exact public release in the project's own repository. */
+/** Checks release metadata only; downloads and installation are left to the browser and Android. */
 final class UpdateManager {
     // Change this constant before the first release only if the final owner/repository slug differs.
     static final String RELEASE_REPO = "borizzzru-dot/English-Quest";
@@ -66,7 +61,7 @@ final class UpdateManager {
             this.code = code; this.name = name; this.bytes = bytes; this.hash = hash; this.certHash = certHash;
         }
 
-        String apkUrl() { return RELEASE_ROOT + "/download/v" + name + "/" + APK_ASSET; }
+        String releaseUrl() { return RELEASE_ROOT + "/tag/v" + name; }
 
         @Override public boolean equals(Object other) {
             if (!(other instanceof Release)) return false;
@@ -84,8 +79,6 @@ final class UpdateManager {
             this.state = state; this.message = message; this.release = release;
         }
     }
-
-    interface Progress { void report(int percent); }
 
     CheckResult check(boolean force) {
         long age = System.currentTimeMillis() - prefs.getLong("time", 0L);
@@ -193,62 +186,9 @@ final class UpdateManager {
         return new Release(code, name, bytes, hash, cert);
     }
 
-    File download(Release r, Progress progress) throws Exception {
-        require(!BuildConfig.DEBUG && EXPECTED_PACKAGE.equals(context.getPackageName()), "Неверный канал обновлений.");
-        require(r.code > BuildConfig.VERSION_CODE, "APK не новее установленного.");
-        File directory = new File(context.getFilesDir(), "updates");
-        if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("Cannot create update directory");
-        File partial = File.createTempFile("download-", ".apk", directory);
-        File apk = new File(directory, APK_ASSET);
-        MessageDigest md = MessageDigest.getInstance("SHA-256");
-        try {
-            HttpURLConnection response = connect(r.apkUrl());
-            try {
-                if (response.getResponseCode() != 200) throw new IOException("APK unavailable");
-                long declared = response.getContentLengthLong();
-                if (declared >= 0 && declared != r.bytes) throw new IOException("Unexpected declared APK size");
-                try (InputStream input = response.getInputStream(); FileOutputStream output = new FileOutputStream(partial)) {
-                    byte[] buffer = new byte[32 * 1024];
-                    long total = 0; int oldPercent = -1; int n;
-                    while ((n = input.read(buffer)) != -1) {
-                        if (Thread.currentThread().isInterrupted()) throw new IOException("Cancelled");
-                        total += n;
-                        if (total > r.bytes) throw new IOException("APK too large");
-                        output.write(buffer, 0, n); md.update(buffer, 0, n);
-                        int percent = (int) (total * 100 / r.bytes);
-                        if (percent != oldPercent) { oldPercent = percent; progress.report(percent); }
-                    }
-                    if (total != r.bytes) throw new IOException("Incomplete APK");
-                }
-            } finally { response.disconnect(); }
-            if (!r.hash.equals(hex(md.digest()))) throw new IOException("APK checksum mismatch");
-
-            PackageInfo target = archiveInfo(partial);
-            if (target == null || !context.getPackageName().equals(target.packageName)
-                    || PackageInfoCompat.getLongVersionCode(target) != r.code || !r.name.equals(target.versionName))
-                throw new IOException("APK package/version mismatch");
-            String[] candidate = certificateFingerprints(target);
-            String[] installed = certificateFingerprints(packageInfo(context.getPackageName()));
-            // This release channel uses a single stable signing key. Android itself also
-            // enforces package signature compatibility when the user confirms installation.
-            if (candidate.length != 1 || !Arrays.equals(candidate, installed) || !r.certHash.equals(candidate[0]))
-                throw new IOException("APK signing certificate does not match");
-            Files.move(partial.toPath(), apk.toPath(), StandardCopyOption.REPLACE_EXISTING);
-            return apk;
-        } finally {
-            partial.delete();
-        }
-    }
-
     @SuppressWarnings("deprecation")
     private PackageInfo packageInfo(String name) throws PackageManager.NameNotFoundException {
         return context.getPackageManager().getPackageInfo(name,
-                Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES);
-    }
-
-    @SuppressWarnings("deprecation")
-    private PackageInfo archiveInfo(File file) {
-        return context.getPackageManager().getPackageArchiveInfo(file.getAbsolutePath(),
                 Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES);
     }
 

@@ -6,7 +6,6 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
-import android.provider.Settings;
 import android.view.ViewGroup;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -18,7 +17,6 @@ import android.widget.Toast;
 import androidx.activity.ComponentActivity;
 import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.NonNull;
-import androidx.core.content.FileProvider;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -33,7 +31,6 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
-import java.io.File;
 import java.util.Collections;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -48,11 +45,6 @@ public final class MainActivity extends ComponentActivity {
     private WebView webView;
     private boolean disposed, bridgeAvailable, updateBusy, backPending;
     private UpdateManager.Release selectedRelease;
-    private File pendingApk;
-    private UpdateManager.Release pendingRelease;
-    private JavaScriptReplyProxy pendingReply;
-    private String pendingId;
-    private boolean returningFromInstallSettings;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -172,8 +164,8 @@ public final class MainActivity extends ComponentActivity {
             case "checkUpdates":
                 checkUpdates(id, reply, request.opt("force") instanceof Boolean && request.optBoolean("force"));
                 break;
-            case "downloadUpdate":
-                prepareDownload(id, reply);
+            case "openRelease":
+                openRelease(id, reply);
                 break;
             default:
                 send(reply, response(id, action, "error", "Неизвестная команда."));
@@ -206,118 +198,32 @@ public final class MainActivity extends ComponentActivity {
         });
     }
 
-    private void prepareDownload(String id, JavaScriptReplyProxy reply) {
-        String action = "downloadUpdate";
-        if (BuildConfig.DEBUG) {
-            send(reply, response(id, action, "unavailable", "Тестовая сборка не обновляется релизным APK."));
-            return;
-        }
-        if (updateBusy || selectedRelease == null || selectedRelease.code <= BuildConfig.VERSION_CODE) {
+    /** Opens a verified release page only. The app never downloads or installs an APK. */
+    private void openRelease(String id, JavaScriptReplyProxy reply) {
+        String action = "openRelease";
+        if (BuildConfig.DEBUG || updateBusy || selectedRelease == null
+                || selectedRelease.code <= BuildConfig.VERSION_CODE) {
             send(reply, response(id, action, "error", "Сначала проверьте наличие новой версии."));
             return;
         }
         final UpdateManager.Release chosen = selectedRelease;
-        updateBusy = true;
         new AlertDialog.Builder(this)
-                .setTitle("Обновить приложение")
-                .setMessage("Скачать версию " + chosen.name + " из официального GitHub-релиза? Установку нужно будет подтвердить в Android.")
-                .setNegativeButton("Отмена", (d, w) -> {
-                    updateBusy = false;
-                    send(reply, response(id, action, "cancelled", "Загрузка отменена."));
-                })
-                .setOnCancelListener(d -> {
-                    updateBusy = false;
-                    send(reply, response(id, action, "cancelled", "Загрузка отменена."));
-                })
-                .setPositiveButton("Скачать", (d, w) -> {
-                    JSONObject start = response(id, action, "downloading", "Загрузка обновления…");
-                    put(start, "percent", 0); addRelease(start, chosen); send(reply, start);
-                    network.execute(() -> {
-                        try {
-                            // Re-read the exact current release before downloading.
-                            UpdateManager.CheckResult latest = updater.check(true);
-                            if (!"available".equals(latest.state) || latest.release == null || !chosen.equals(latest.release))
-                                throw new IllegalStateException("Выпуск изменился. Проверьте обновления заново.");
-                            File apk = updater.download(chosen, percent -> {
-                                JSONObject out = response(id, action, "downloading", "Загрузка обновления…");
-                                put(out, "percent", percent);
-                                send(reply, out);
-                            });
-                            runOnUiThread(() -> {
-                                updateBusy = false;
-                                if (!disposed) askInstall(apk, chosen, id, reply);
-                            });
-                        } catch (Exception e) {
-                            runOnUiThread(() -> {
-                                updateBusy = false;
-                                send(reply, response(id, action, "error", "Не удалось безопасно скачать обновление. " +
-                                        (e instanceof IllegalStateException ? e.getMessage() : "Проверьте интернет или повторите проверку.")));
-                            });
-                        }
-                    });
-                }).show();
-    }
-
-    private void askInstall(File apk, UpdateManager.Release release, String id, JavaScriptReplyProxy reply) {
-        if (!getPackageManager().canRequestPackageInstalls()) {
-            pendingApk = apk; pendingRelease = release; pendingReply = reply; pendingId = id;
-            new AlertDialog.Builder(this).setTitle("Разрешение Android")
-                    .setMessage("Для установки проверенного APK разрешите установку приложений из этого источника. Это решение можно отменить в настройках Android.")
-                    .setNegativeButton("Отмена", (d, w) -> cancelPendingInstall())
-                    .setOnCancelListener(d -> cancelPendingInstall())
-                    .setPositiveButton("Открыть настройки", (d, w) -> {
-                        try {
-                            returningFromInstallSettings = true;
-                            startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                    Uri.parse("package:" + getPackageName())));
-                        } catch (ActivityNotFoundException e) {
-                            returningFromInstallSettings = false;
-                            cancelPendingInstall();
-                        }
-                    }).show();
-            return;
-        }
-        promptInstall(apk, release, id, reply);
-    }
-
-    private void promptInstall(File apk, UpdateManager.Release release, String id, JavaScriptReplyProxy reply) {
-        new AlertDialog.Builder(this).setTitle("Обновление готово")
-                .setMessage("APK " + release.name + " проверен. Открыть установщик Android?")
-                .setNegativeButton("Позже", (d, w) -> send(reply, response(id, "downloadUpdate", "cancelled", "Установка отложена.")))
-                .setOnCancelListener(d -> send(reply, response(id, "downloadUpdate", "cancelled", "Установка отложена.")))
-                .setPositiveButton("Установить", (d, w) -> {
+                .setTitle("Новая версия " + chosen.name)
+                .setMessage("Открыть официальный выпуск на GitHub? Здесь можно посмотреть сведения о версии и скачать APK через браузер. Приложение само ничего не устанавливает.")
+                .setNegativeButton("Отмена", (d, w) -> send(reply, response(id, action,
+                        "available", "Доступно обновление " + chosen.name + ".")))
+                .setOnCancelListener(d -> send(reply, response(id, action,
+                        "available", "Доступно обновление " + chosen.name + ".")))
+                .setPositiveButton("Открыть GitHub", (d, w) -> {
                     try {
-                        Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".updates", apk);
-                        Intent intent = new Intent(Intent.ACTION_VIEW);
-                        intent.setDataAndType(uri, "application/vnd.android.package-archive");
-                        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                        startActivity(intent);
-                        send(reply, response(id, "downloadUpdate", "installPrompt",
-                                "Открылся установщик Android. Подтвердите установку или отмените её."));
-                    } catch (Exception e) {
-                        send(reply, response(id, "downloadUpdate", "error", "Не удалось открыть установщик Android."));
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(chosen.releaseUrl()))
+                                .addCategory(Intent.CATEGORY_BROWSABLE));
+                        send(reply, response(id, action, "available",
+                                "Открыта официальная страница выпуска " + chosen.name + "."));
+                    } catch (ActivityNotFoundException e) {
+                        send(reply, response(id, action, "available", "Не удалось открыть браузер."));
                     }
                 }).show();
-    }
-
-    private void cancelPendingInstall() {
-        send(pendingReply, response(pendingId, "downloadUpdate", "cancelled", "Установка отменена."));
-        pendingApk = null; pendingRelease = null; pendingReply = null; pendingId = null;
-    }
-
-    @Override protected void onResume() {
-        super.onResume();
-        if (returningFromInstallSettings && pendingApk != null) {
-            returningFromInstallSettings = false;
-            File file = pendingApk;
-            UpdateManager.Release release = pendingRelease;
-            JavaScriptReplyProxy reply = pendingReply;
-            String id = pendingId;
-            pendingApk = null; pendingRelease = null; pendingReply = null; pendingId = null;
-            if (getPackageManager().canRequestPackageInstalls()) {
-                promptInstall(file, release, id, reply);
-            } else send(reply, response(id, "downloadUpdate", "cancelled", "Разрешение не выдано. Установка отменена."));
-        }
     }
 
     private void addRelease(JSONObject json, UpdateManager.Release release) {

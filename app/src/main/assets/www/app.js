@@ -182,7 +182,7 @@ const ALPHABET=[["A","apple","🍎"],["B","banana","🍌"],["C","cat","🐱"],["
 const DIGITS=[["0","zero","0️⃣","ноль"],["1","one","1️⃣","один"],["2","two","2️⃣","два"],["3","three","3️⃣","три"],["4","four","4️⃣","четыре"],["5","five","5️⃣","пять"],["6","six","6️⃣","шесть"],["7","seven","7️⃣","семь"],["8","eight","8️⃣","восемь"],["9","nine","9️⃣","девять"],["10","ten","🔟","десять"]];
 
 /* ============ СОХРАНЕНИЕ ============ */
-const APP_VERSION="1.0.0", REPO="borizzzru-dot/English-Quest";
+const APP_VERSION="1.0.1", REPO="borizzzru-dot/English-Quest";
 let APP=false; // true, когда открыто из Windows-программы (EXE) — есть локальный сервер
 let store={stars:{},hw:{},rate:0.88,ruOn:true,sfx:true,noAnim:false,days:{},stk:[],srs:{},lessons:0,theme:"light",accent:"ocean",autoUpdates:false,lastUpdateAttempt:0};
 try{ const s=localStorage.getItem("english_quest_v2_prototype"); if(s) Object.assign(store,JSON.parse(s)); }catch(e){}
@@ -442,7 +442,7 @@ function home(){
     <button class="grade gread" id="rd"><span class="n">📖</span><span class="t">Чтение<small>короткие рассказы: нажимай на слова</small></span></button>
     <button class="grade ghw" id="hw"><span class="n">✍️</span><span class="t">Прописи<small>буквы, цифры и слова: пиши пальцем или мышкой</small></span></button>
   </div></div>
-  <div id="prototypeNote">English Quest Kids • 1.0.0 · обучение офлайн</div>
+  <div id="prototypeNote">English Quest Kids • 1.0.1 · обучение офлайн</div>
   <div class="bottomspace"></div>
   <div class="bottombar"><button class="btn" id="prg">🏅 Успехи${dueWords().length?` <span class="dueb">${dueWords().length}</span>`:""}</button></div></div>`;
   document.getElementById("lesson").onclick=startLesson;
@@ -1263,7 +1263,7 @@ function drawSettings(){
  <button class="btn block voiceTest" onclick="speak('Привет! Давай вместе учить английский!',{lang:'ru',explicit:true})" ${count?'':'disabled'}>🔊 Послушать новый голос</button>
  <label class="chk"><input type="checkbox" ${store.ruOn?'checked':''} onchange="store.ruOn=this.checked;save()"> Озвучивать по-русски перевод и подсказки</label></section>
  <section class="settingsBlock"><h3>Игры и доступность</h3><label class="chk"><input type="checkbox" ${store.sfx?'checked':''} onchange="store.sfx=this.checked;save()"> Звуки в играх</label><label class="chk"><input type="checkbox" ${store.noAnim?'checked':''} onchange="store.noAnim=this.checked;applyAnim();save()"> Уменьшить анимацию</label></section>
- <section class="settingsBlock"><button class="btn block voiceTest" onclick="drawAbout()">ⓘ О приложении и обновления</button></section><p id="prototypeNote">English Quest Kids • 1.0.0<br>Игры, словарь и прописи на основе English Kids 1.13.0.</p>
+ <section class="settingsBlock"><button class="btn block voiceTest" onclick="drawAbout()">ⓘ О приложении и обновления</button></section><p id="prototypeNote">English Quest Kids • 1.0.1<br>Игры, словарь и прописи на основе English Kids 1.13.0.</p>
  </div>`;
 }
 function settings(){const d=document.getElementById('quickSettings');drawSettings();if(!d.open)d.showModal();syncBackGuard();}
@@ -1271,7 +1271,7 @@ function settings(){const d=document.getElementById('quickSettings');drawSetting
 const RELEASE_REPO="borizzzru-dot/English-Quest";
 const RELEASE_BASE="https://github.com/"+RELEASE_REPO+"/releases";
 const RELEASE_API="https://api.github.com/repos/"+RELEASE_REPO+"/releases/latest";
-const CURRENT_VERSION="1.0.0";
+const CURRENT_VERSION="1.0.1";
 let nativeSeq=0;let updateState={message:"Проверка ещё не выполнялась.",apk:null,web:null,available:false}, updateChecking=false;
 const twelveHours=12*60*60*1000;
 function versionParts(tag){const m=/^v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})$/.exec(String(tag));return m?m.slice(1).map(Number):null}
@@ -1317,18 +1317,17 @@ function registerNativeUpdateBridge(){
  window.EQNative.addEventListener("message",e=>{
   let r;try{r=JSON.parse(e.data)}catch(err){return}
   if(r.state==="info")return;
-  updateChecking=["checking","downloading"].includes(r.state);
-  const pct=Number.isFinite(r.percent)?" "+Math.max(0,Math.min(100,Math.round(r.percent)))+"%":"";
-  updateState={message:String(r.message||"Проверка завершена.")+pct,available:r.state==="available",apk:null,web:null};
+  updateChecking=r.state==="checking";
+  updateState={message:String(r.message||"Проверка завершена."),available:r.state==="available",apk:null,web:null};
   paintUpdate();
  });
  window.EQNative.postMessage(JSON.stringify({id:"info-"+(++nativeSeq),action:"getInfo"}));
 }
-function installUpdate(){if(!isAndroid()||!updateState.available)return;try{window.EQNative.postMessage(JSON.stringify({id:"download-"+(++nativeSeq),action:"downloadUpdate"}))}catch(e){updateState.message="Не удалось начать загрузку.";paintUpdate()}}
+function openRelease(){if(!isAndroid()||!updateState.available)return;try{window.EQNative.postMessage(JSON.stringify({id:"release-"+(++nativeSeq),action:"openRelease"}))}catch(e){updateState.message="Не удалось открыть страницу выпуска.";paintUpdate()}}
 function setAutoUpdate(value){store.autoUpdates=!!value;save();if(value)checkUpdates(false)}
 function drawAbout(){
  modalScreen="about";const d=document.getElementById("quickSettings");
- d.innerHTML=`<div class="settingsHead"><div class="headingBack"><button aria-label="Назад в настройки" onclick="drawSettings()">‹</button><h2>О приложении</h2></div><button aria-label="Закрыть настройки" onclick="document.getElementById('quickSettings').close()">×</button></div><div class="settingsBody"><section class="settingsBlock"><div class="aboutInfo"><span class="aboutLogo">EQ</span><div><strong>English Quest Kids</strong><p>Версия ${CURRENT_VERSION} · ${isAndroid()?"Android":"Windows / браузер"}</p></div></div><ul class="aboutList"><li>Для изучения английского языка в 2–4 классах · 154 слова, примеры и 6 коротких историй.</li><li>Шесть мини-игр, обучение, прописи и сохранение прогресса офлайн.</li><li>Нейросетевая озвучка: Kokoro (EN), Оксана · Silero (RU). Системный голос не используется.</li></ul></section><section class="settingsBlock"><h3>Обновления</h3><p>Проверка через публичные выпуски GitHub. Интернет нужен только для обновления, а не обучения.</p><div class="updateState" id="updateStatus" role="status"></div><button id="checkUpdateBtn" class="btn primary block" onclick="checkUpdates(true)">↻ Проверить обновление</button><button id="nativeUpdateBtn" class="btn green block voiceTest" onclick="installUpdate()" hidden>Скачать обновление APK</button><a id="webUpdate" class="btn green block updateLink" rel="noopener noreferrer" target="_blank" hidden>Скачать веб-обновление ZIP</a><a id="androidApk" class="btn block updateLink" rel="noopener noreferrer" target="_blank" hidden>Скачать Android APK</a><label class="chk"><input type="checkbox" ${store.autoUpdates?"checked":""} onchange="setAutoUpdate(this.checked)"> Проверять обновления автоматически</label><p>При включении проверка на запуске выполняется не чаще одного раза в 12 часов. Установка APK только с вашим подтверждением Android.</p></section>${isAndroid()?"":`<section class="settingsBlock"><a class="btn block updateLink" href="${RELEASE_BASE}" target="_blank" rel="noopener noreferrer">Страница выпусков GitHub</a></section>`}</div>`;
+ d.innerHTML=`<div class="settingsHead"><div class="headingBack"><button aria-label="Назад в настройки" onclick="drawSettings()">‹</button><h2>О приложении</h2></div><button aria-label="Закрыть настройки" onclick="document.getElementById('quickSettings').close()">×</button></div><div class="settingsBody"><section class="settingsBlock"><div class="aboutInfo"><span class="aboutLogo">EQ</span><div><strong>English Quest Kids</strong><p>Версия ${CURRENT_VERSION} · ${isAndroid()?"Android":"Windows / браузер"}</p></div></div><ul class="aboutList"><li>Для изучения английского языка в 2–4 классах · 154 слова, примеры и 6 коротких историй.</li><li>Шесть мини-игр, обучение, прописи и сохранение прогресса офлайн.</li><li>Нейросетевая озвучка: Kokoro (EN), Оксана · Silero (RU). Системный голос не используется.</li></ul></section><section class="settingsBlock"><h3>Обновления</h3><p>Проверка через публичные выпуски GitHub. Интернет нужен только для обновления, а не обучения.</p><div class="updateState" id="updateStatus" role="status"></div><button id="checkUpdateBtn" class="btn primary block" onclick="checkUpdates(true)">↻ Проверить обновление</button><button id="nativeUpdateBtn" class="btn green block voiceTest" onclick="openRelease()" hidden>Открыть обновление на GitHub</button><a id="webUpdate" class="btn green block updateLink" rel="noopener noreferrer" target="_blank" hidden>Скачать веб-обновление ZIP</a><a id="androidApk" class="btn block updateLink" rel="noopener noreferrer" target="_blank" hidden>Скачать Android APK</a><label class="chk"><input type="checkbox" ${store.autoUpdates?"checked":""} onchange="setAutoUpdate(this.checked)"> Проверять обновления автоматически</label><p>При включении проверка на запуске выполняется не чаще одного раза в 12 часов. Новая версия открывается на официальной странице GitHub в браузере. Приложение не устанавливает APK и не запрашивает разрешение на установку приложений.</p></section>${isAndroid()?"":`<section class="settingsBlock"><a class="btn block updateLink" href="${RELEASE_BASE}" target="_blank" rel="noopener noreferrer">Страница выпусков GitHub</a></section>`}</div>`;
  d.scrollTop=0;paintUpdate();
 }
 
